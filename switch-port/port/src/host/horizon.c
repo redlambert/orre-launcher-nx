@@ -35,6 +35,8 @@
 #include <sys/stat.h>
 #include <time.h>
 static const char* log_path(const char* ext);   /* (below: this start's log and profile) */
+static void sw_note_thread(Handle h, const char* name);   /* (below: the startup watchdog) */
+static void sw_start(void), sw_end(void), sw_first(void);
 
 u64 colo_base;
 u64 colo_game_lo, colo_game_hi;
@@ -309,6 +311,7 @@ void colo_horizon_init(void)
     /* the renderer's view of MEM1 (its default is the address with no window) */
     extern void GXPC_SetMemoryWindow(void* base, u32 size);
     GXPC_SetMemoryWindow(G(MEM1_BASE), MEM1_SIZE);
+    sw_start();
 }
 
 /* Before an exit from the launcher (the other game, or back to the menu), with no game thread running: everything
@@ -316,6 +319,7 @@ void colo_horizon_init(void)
  * NRO crashed at once: its heap pages were still the game's code memory. */
 void colo_horizon_release(void)
 {
+    sw_end();
     Handle proc = own_process();
     int bad = 0;
     fprintf(stderr, "horizon: giving back %d mappings\n", nmaps); fflush(stderr);
@@ -536,6 +540,7 @@ Result __wrap_threadCreate(Thread* t, ThreadFunc entry, void* arg, void* stack_m
 {
     Result rc = __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid == -2 ? 1 : cpuid);
     if (R_SUCCEEDED(rc) && cpuid == -2) svcSetThreadCoreMask(t->handle, 1, 0x6);
+    if (R_SUCCEEDED(rc)) sw_note_thread(t->handle, NULL);
     return rc;
 }
 /* ---------------------------------------------------------------- sampling profiler
@@ -546,6 +551,135 @@ Result __wrap_threadCreate(Thread* t, ThreadFunc entry, void* arg, void* stack_m
  * COLO_SWITCH_DIR/logs/<game>-<start>.profile.bin (beside the log) every few seconds: records of { u64 pc, u64 lr, u32 tag, u32 0 }, tag = thread
  * (0 game, 1 GL, 2 GX) | 0x10 pc in the game image | 0x20 lr in it | tenths of a second since the start << 8. */
 void colo_profile_anchor(void) {}
+
+/* ---------------------------------------------------------------- startup watchdog (redlambert's fork)
+ * A game that never reaches its first retrace wait leaves a log that just ends. If none comes 20, 60 and 180 s
+ * after the start, a thread on core 2 stops each thread of the process in turn (the start's own, the renderer's,
+ * every one threadCreate made) 20 times over a second and logs where it is: its commonest place and the frame
+ * chain under it. Addresses in the game image as game:<address in build/link/game.elf>, the port's own as
+ * host:<distance from colo_profile_anchor in the game's .elf>. Nothing runs after the first retrace wait. */
+static volatile int sw_first_frame, sw_stop;
+static struct { Handle h; char name[16]; } sw_threads[40];
+static int sw_nthreads;
+static Mutex sw_lock;
+static Thread sw_t;
+static int sw_started;
+static u64 sw_t0;
+static void sw_note_thread(Handle h, const char* name)
+{
+    if (h == INVALID_HANDLE) return;
+    mutexLock(&sw_lock);
+    int i = 0;
+    while (i < sw_nthreads && sw_threads[i].h != h) i++;
+    if (i == sw_nthreads && sw_nthreads < (int)(sizeof sw_threads / sizeof sw_threads[0])) {
+        sw_threads[i].h = h; snprintf(sw_threads[i].name, sizeof sw_threads[i].name, "thread %d", i); sw_nthreads++;
+    }
+    if (i < sw_nthreads && name) snprintf(sw_threads[i].name, sizeof sw_threads[i].name, "%s", name);
+    mutexUnlock(&sw_lock);
+}
+static void sw_addr(char* b, size_t n, u64 a)
+{
+    const u64 delta = colo_base - colo_game_link_base, anchor = (u64)(uintptr_t)&colo_profile_anchor;
+    if (a >= colo_game_lo && a < colo_game_hi) snprintf(b, n, "game:%llx", (unsigned long long)(a - delta));
+    else if (a + 0x10000000ull > anchor && a < anchor + 0x10000000ull)
+        snprintf(b, n, "host:%c%llx", a >= anchor ? '+' : '-', (unsigned long long)(a >= anchor ? a - anchor : anchor - a));
+    else snprintf(b, n, "%llx", (unsigned long long)a);
+}
+/* pc, lr, then the frame chain's return addresses: the count, or <0 when the thread could not be stopped or read */
+static int sw_sample(Handle h, u64* f, int max)
+{
+    if (R_FAILED(svcSetThreadActivity(h, ThreadActivity_Paused))) return -1;
+    ThreadContext ctx;
+    const Result rc = svcGetThreadContext3(&ctx, h);
+    int n = 0;
+    if (R_SUCCEEDED(rc)) {
+        f[n++] = ctx.pc.x;
+        if (n < max) f[n++] = ctx.lr;
+        u64 fp = ctx.fp;
+        while (n < max && fp && !(fp & 7)) {
+            MemoryInfo mi; u32 pi;
+            if (R_FAILED(svcQueryMemory(&mi, &pi, fp)) || !(mi.perm & Perm_R) || fp + 16 > mi.addr + mi.size) break;
+            const u64 next = ((const u64*)(uintptr_t)fp)[0], ret = ((const u64*)(uintptr_t)fp)[1];
+            if (!ret) break;
+            f[n++] = ret;
+            if (next <= fp) break;
+            fp = next;
+        }
+    }
+    svcSetThreadActivity(h, ThreadActivity_Runnable);
+    return R_SUCCEEDED(rc) ? n : -2;
+}
+static void sw_report(int secs)
+{
+    colo_log("startup watchdog: no first frame %d s after the start; where each thread is (20 looks over a second):\n", secs);
+    Handle self = threadGetCurHandle();
+    mutexLock(&sw_lock);
+    const int nt = sw_nthreads;
+    mutexUnlock(&sw_lock);
+    enum { S = 20, F = 14 };
+    static u64 fr[S][F]; static int fn[S];
+    for (int t = 0; t < nt; t++) {
+        const Handle h = sw_threads[t].h;
+        if (h == self) continue;
+        int got = 0, failed = 0;
+        for (int s = 0; s < S; s++) {
+            fn[s] = sw_sample(h, fr[s], F);
+            if (fn[s] > 0) got++; else failed++;
+            svcSleepThread(50000000);
+        }
+        if (!got) { colo_log("  %s: could not be read (%d tries failed: ended, or not allowed)\n", sw_threads[t].name, failed); continue; }
+        /* the commonest pc, and how many looks had it */
+        int best = -1, bestc = 0, distinct = 0;
+        for (int s = 0; s < S; s++) {
+            if (fn[s] <= 0) continue;
+            int c = 0, seen = 0;
+            for (int u = 0; u < S; u++) if (fn[u] > 0 && fr[u][0] == fr[s][0]) { c++; if (u < s) seen = 1; }
+            if (!seen) distinct++;
+            if (c > bestc) { bestc = c; best = s; }
+        }
+        char line[1100]; size_t at = 0; char a[48];
+        for (int k = 0; k < fn[best] && at < sizeof line - 60; k++) {
+            sw_addr(a, sizeof a, fr[best][k]);
+            at += (size_t)snprintf(line + at, sizeof line - at, "%s%s", k ? " < " : "", a);
+        }
+        colo_log("  %s: same place %d of %d looks (%d places): %s\n", sw_threads[t].name, bestc, got, distinct, line);
+    }
+}
+static void sw_main(void* arg)
+{
+    (void)arg;
+    static const int at[] = { 20, 60, 180 };
+    const u64 freq = armGetSystemTickFreq();
+    for (int k = 0; k < 3; k++) {
+        while (!sw_first_frame && !sw_stop && armGetSystemTick() - sw_t0 < (u64)at[k] * freq) svcSleepThread(200000000);
+        if (sw_first_frame || sw_stop) return;
+        sw_report(at[k]);
+    }
+}
+static void sw_start(void)
+{
+    sw_t0 = armGetSystemTick();
+    sw_note_thread(threadGetCurHandle(), "start (game)");
+    const char* e = getenv("COLO_STARTUP_WATCHDOG");
+    if (e && !strcmp(e, "0")) return;
+    if (!(envIsSyscallHinted(0x32) && envIsSyscallHinted(0x33))) { colo_log("startup watchdog: this loader does not allow svcSetThreadActivity/svcGetThreadContext3, off\n"); return; }
+    if (R_SUCCEEDED(threadCreate(&sw_t, sw_main, NULL, NULL, 0x8000, 0x2C, 2)) && R_SUCCEEDED(threadStart(&sw_t))) { sw_started = 1; colo_log("startup watchdog: on (reports at 20, 60 and 180 s if no first frame)\n"); }
+    else colo_log("startup watchdog: no thread\n");
+}
+static void sw_end(void)
+{
+    if (!sw_started) return;
+    sw_stop = 1;
+    threadWaitForExit(&sw_t);
+    threadClose(&sw_t);
+    sw_started = 0;
+}
+static void sw_first(void)
+{
+    if (sw_first_frame) return;
+    sw_first_frame = 1;
+    colo_log("startup watchdog: first frame %.1f s after the start\n", (double)(armGetSystemTick() - sw_t0) / (double)armGetSystemTickFreq());
+}
 static Handle prof_thread[3] = { INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE };
 static Thread prof_t;
 static int prof_on = -1;
@@ -650,10 +784,11 @@ static void prof_register(int which)
     }
     if (prof_on && prof_thread[which] == INVALID_HANDLE) prof_thread[which] = threadGetCurHandle();
 }
-void colo_profile_game_thread(void) { prof_register(0); }
+void colo_profile_game_thread(void) { sw_first(); prof_register(0); }
 
 void port_thread_started(const char* name)
 {
+    sw_note_thread(threadGetCurHandle(), name);
     if (!strcmp(name, "gl")) {
         /* COLO_GL_CORE=2 (a test): the GL thread beside the sound instead of on core 1, so that core 1 can be the GX
          * thread's alone and each of the three busy threads has a core of its own (2026-11-24) */
