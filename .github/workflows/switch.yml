@@ -1,0 +1,64 @@
+# redlambert's fork: builds the Switch port (switch-port/, as its setup.sh does on a PC) and uploads the SD card
+# folder (switch/orre-launcher/: the Orre Launcher, both games' NROs, bindings.txt, shader-keys-seed.bin) plus the
+# .elf files, which turn the addresses in the games' logs into function names.
+name: Switch build
+on:
+  push:
+    branches: [main]
+    paths: ['switch-port/**', '.github/workflows/switch.yml']
+  workflow_dispatch:
+concurrency:
+  group: switch-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  switch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # setup.sh reads the pinned launcher commit (pins.env LAUNCHER_COMMIT) with git archive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman imagemagick
+          podman --version
+      - name: Mesa from the cache (built once, about the longest step)
+        uses: actions/cache@v4
+        with:
+          path: switch-port/work/deps/mesa
+          key: switch-mesa-${{ hashFiles('switch-port/games/build-mesa.sh', 'switch-port/games/mesa-*.patch', 'switch-port/games/Containerfile') }}
+      - name: Pokemon Colosseum
+        working-directory: switch-port
+        run: ./setup.sh all
+      - name: Pokemon XD and the Orre Launcher
+        working-directory: switch-port
+        run: COLO_GAME=xd ./setup.sh all
+      - name: SD card folder
+        run: |
+          S=switch-port D=sd/switch/orre-launcher
+          mkdir -p $D/colosseum $D/pokemon-xd
+          cp $S/launcher/orre/work/orre-launcher.nro $D/
+          cp $S/games/work/colosseum/tree/build/colosseum.nro $S/games/bindings.txt $D/colosseum/
+          cp $S/games/shader-keys-seed.bin $D/colosseum/shader-keys-seed.bin
+          cp $S/games/work/xd/tree/build/xd-game/xd.nro $S/games/bindings.txt $D/pokemon-xd/
+          cp $S/games/shader-keys-seed-xd.bin $D/pokemon-xd/shader-keys-seed.bin
+          find sd -type f -exec ls -l {} \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orre-launcher-sd-${{ github.run_number }}
+          path: sd/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elf-files-${{ github.run_number }}
+          path: |
+            switch-port/games/work/colosseum/tree/build/**/*.elf
+            switch-port/games/work/xd/tree/build/**/*.elf
+            switch-port/launcher/orre/work/*.elf
