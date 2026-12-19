@@ -1,4 +1,4 @@
-# orre-launcher-nx: Pokémon models setting on the Switch (v2)
+# orre-launcher-nx: Pokémon models setting on the Switch (v3)
 
 Fork: redlambert/orre-launcher-nx, made against upstream Gabantax/orre-launcher-nx f93d4da (Dec 18 2026, "hotfix multiplayer"). Upload only after the fork is synced with upstream. v1 was made against the old code and must not be uploaded
 
@@ -35,4 +35,4 @@ Every later-generation Pokémon the game has comes from the one generations file
 - The PC's "The game's own Pokémon" row and the Battle Revolution choices: sd-extras.js makes neither
 - No changelog.json line: upstream's Switch commits don't add one either
 
-`changes.diff` is the full diff against f93d4da.
+v3 has the same code as v2, packed so the zip's contents upload straight to the repo root.

@@ -492,6 +492,8 @@ function build() {
         s.default = '';
       }
       if (s.pc) Object.assign(s, pcSelect(s.pc, s.helpAfter));
+      // (a row for a game with one of the launcher's features only: feature, as src/games.js names them)
+      if (s.feature && !GAMES.supports(GAME_ID, s.feature)) { left.push(`${s.id} (${GAME_ID} has no ${s.feature})`); continue; }
       // (an option only one game has: games; a row under the launcher's own heading, after or before one of its rows: group, after, before)
       const opts = s.options.filter(o => !o.games || o.games.includes(GAME_ID)).map(o => ({ value: o.value, label: o.label, env: o.env }));
       const row = { id: s.id, label: s.label, help: s.help, group: s.group || 'Nintendo Switch', kind: 'select', opts, def: opts.findIndex(o => o.value === (s.defaults && s.defaults[GAME_ID] != null ? s.defaults[GAME_ID] : s.default)), launcherOnly: false };   // (a game's own default: defaults.<game>)

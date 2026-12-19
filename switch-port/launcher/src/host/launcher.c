@@ -542,6 +542,24 @@ static int generations_file(char* out, size_t n)
     }
     if (rules < 6 && row_on("fairyType")) snprintf(name + strlen(name), sizeof name - strlen(name), "%sfairy", name[0] ? "-" : "");
     const size_t gens = strlen(name);
+    {   /* the Pokémon models rows (switch.json switch.gen4Models, switch.laterModels): the file sd-extras.js --models made
+         * with the 3DS models for the ranges chosen, beside the one without (its name): -3ds with them for every range of
+         * Pokémon turned on, -3ds4 for Generation 4's alone, -3ds567 for Generations 5 to 7's alone. It has no Move
+         * Relearner copy (each is hundreds of MB). An SD card from before these rows has the models in the file of the
+         * plain name: played as it is. */
+        const int on4 = row_on("generation4Pokemon"), onLater = row_on("generation6Pokemon") || row_on("generation7Pokemon");
+        const int want4 = on4 && strcmp(row_value("switch.gen4Models"), "substitute");
+        const int wantLater = onLater && strcmp(row_value("switch.laterModels"), "substitute");
+        if (gens && (want4 || wantLater)) {
+            const char* suffix = (want4 || !on4) && (wantLater || !onLater) ? "-3ds" : want4 ? "-3ds4" : "-3ds567";
+            snprintf(out, n, ORRE_DIR "/generations/%s%s.bin", name, suffix);
+            if (file_there(out)) {
+                if (relearner) colo_log("launcher: %s has no Move Relearner version (the 3DS models' files have none): played without it\n", out);
+                return 1;
+            }
+            colo_log("launcher: %s not on the SD card (switch-port/sd-extras.js --models makes it): the file without it is played\n", out);
+        }
+    }
     if (relearner) snprintf(name + gens, sizeof name - gens, "%srelearner", gens ? "-" : "");
     if (!name[0]) return 0;
     snprintf(out, n, ORRE_DIR "/generations/%s.bin", name);
@@ -688,11 +706,18 @@ static void env_save(void)
     if (n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_GBA_BACKUPS=" ORRE_DIR "/gba/backups\n");
     {   /* the later generations' file (the battle rules', later generations' Pokémon and Gen 6 types rows) */
         char g[300];
-        if (generations_file(g, sizeof g) == 1 && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_POKEMON_PACKS=%s\n", g);
-        /* the 3DS games' Mega Evolution effect, put beside them with the 3DS models (sd-extras.js --models); main.js
-         * passes it on every play */
+        const int packs = generations_file(g, sizeof g) == 1;
+        if (packs && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_POKEMON_PACKS=%s\n", g);
+        /* the 3DS games' Mega Evolution effect, put beside them with the 3DS models (sd-extras.js --models): only with a
+         * file that has the models (-3ds*, or the plain name of an SD card from before the Pokémon models rows: the
+         * combination sd-extras.js gave them, rules7-pokemon4-pokemon6-pokemon7.bin) */
+        const int with_models = packs && (strstr(g, "-3ds") || strstr(g, "/rules7-pokemon4-pokemon6-pokemon7.bin"));
         snprintf(g, sizeof g, ORRE_DIR "/generations/mega-evolution.bin");
-        if (file_there(g) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_MEGA_EFFECT=%s\n", g);
+        if (with_models && file_there(g) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_MEGA_EFFECT=%s\n", g);
+        /* the Pokémon models rows, for a file the game picks itself: a co-op guest's start again with the host's
+         * Generation 4 (net/swonline.c coop_models_file) */
+        if (n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_SWITCH_MODELS4=%d\nCOLO_SWITCH_MODELS_LATER=%d\n",
+                                        strcmp(row_value("switch.gen4Models"), "substitute") != 0, strcmp(row_value("switch.laterModels"), "substitute") != 0);
     }
     {   /* the Story editor's version played (the Story editor page), compiled for these settings as main.js
          * prepareStoryEdits does. Not in online co-op (the other game can't be given the same trainers: host/netcoop.c) nor
@@ -754,7 +779,14 @@ static int held(int i) { return ld->rows[i].lock >= 0 && !(*ld->override_id && r
 static int effective(int i) { return held(i) ? ld->rows[i].lock : choice[i]; }
 /* a row that only matters with another one on (Exp All's share, the difficulty's Higher than): on as the launcher has it
  * enabled, greyed out and not written otherwise */
-static int dep_on(int i) { const LRow* r = &ld->rows[i]; return r->dep < 0 || ((r->dep_mask >> effective(r->dep)) & 1); }
+static int dep_on(int i)
+{
+    const LRow* r = &ld->rows[i];
+    /* (Generation 5 to 7's Pokémon models row: its Pokémon are two rows', Generation 5 and 6's or Generation 7's; a row has
+     * one parent, Generation 5 and 6's, so Generation 7's is asked here) */
+    if (!strcmp(r->id, "switch.laterModels") && (row_on("generation6Pokemon") || row_on("generation7Pokemon"))) return 1;
+    return r->dep < 0 || ((r->dep_mask >> effective(r->dep)) & 1);
+}
 
 /* ---------------------------------------------------------------- files */
 /* copies through a static 64 KiB buffer (UI thread only); 0 on any short read or write */
@@ -4935,6 +4967,7 @@ static void change_row(int i, int dir)
 {
     const LRow* r = &ld->rows[i];
     if (held(i)) { say("%s", ld->locked_note); return; }
+    if (!dep_on(i) && !strcmp(r->id, "switch.laterModels")) { say("This only matters with Generation 5 and 6 Pokémon or Generation 7 Pokémon on."); return; }
     if (!dep_on(i)) { say("This only matters with %s set.", ld->rows[r->dep].label); return; }
     int c = choice[i] + dir;
     if (r->kind == LK_RANGE) c = c < 0 ? 0 : c >= r->nopts ? r->nopts - 1 : c;

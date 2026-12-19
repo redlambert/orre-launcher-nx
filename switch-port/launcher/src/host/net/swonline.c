@@ -2186,6 +2186,22 @@ static struct {
     u64 batch_at, up, down;
 } C = { .udp = -1, .listed_told = 1 };
 
+/* The later generations' file sd-extras.js --models made with the 3DS models beside `plain` (its -3ds: every range of
+ * Pokemon it has), when the player's Pokemon models rows want them for Generation 4 (launcher.c, COLO_SWITCH_MODELS4):
+ * 1 and that file in out, else 0 (then `plain` is played, its Generation 4 Pokemon as Substitute dolls). */
+static int coop_models_file(const char* plain, char* out, size_t n)
+{
+    const char* want = getenv("COLO_SWITCH_MODELS4");
+    if (!want || strcmp(want, "1") || !strstr(plain, "pokemon4")) return 0;
+    const char* dot = strrchr(plain, '.');
+    if (!dot) return 0;
+    snprintf(out, n, "%.*s-3ds%s", (int)(dot - plain), plain, dot);
+    struct stat st;
+    if (stat(out, &st) == 0) return 1;
+    colo_log("online co-op: %s not on the SD card (switch-port/sd-extras.js --models --only makes it): Generation 4 Pokemon are Substitute dolls\n", out);
+    return 0;
+}
+
 /* host/netcoop.c take_rules (patch 81): the host's game has `theirs` Pokemon, this one `mine`. A guest plays by the
  * host's rules: this game starts again with the host's later generations (Generation 4: their Pokemon and battle rules,
  * rules4-pokemon4.bin as switch-port/sd-extras.js makes it) or none, and joins the story again. Once: a second start
@@ -2201,7 +2217,7 @@ void colo_switch_coop_species(unsigned theirs, unsigned mine)
         for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
             char f[256]; struct stat st;
             snprintf(f, sizeof f, ORRE_DIR "/generations/%s", files[i]);
-            if (stat(f, &st) == 0) { snprintf(packs, sizeof packs, "%s", f); break; }
+            if (stat(f, &st) == 0) { if (!coop_models_file(f, packs, sizeof packs)) snprintf(packs, sizeof packs, "%s", f); break; }
         }
         if (!strcmp(packs, "none")) { colo_log("online co-op: the host plays with Generation 4, which isn't on the SD card (switch-port/sd-extras.js)\n"); return; }
     }
@@ -2549,7 +2565,12 @@ static int host_generations(const ColoCoopRoom* r, char* out, size_t n)
     }
     if (!name[0]) { snprintf(out, n, "none"); return 1; }
     snprintf(out, n, ORRE_DIR "/generations/%s.bin", name);
-    return stat(out, &st) == 0;
+    if (stat(out, &st) != 0) return 0;
+    {   /* (the player's Pokemon models rows: the host's Generation 4 with the 3DS models, where they're on the SD card) */
+        char models[300];
+        if (coop_models_file(out, models, sizeof models)) snprintf(out, n, "%s", models);
+    }
+    return 1;
 }
 
 /* COLO_COOP_JOIN=<code>: the friend's co-op room joined before the game boots, as src/coop-relay.js join does; the game

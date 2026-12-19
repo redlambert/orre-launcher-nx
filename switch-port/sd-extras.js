@@ -16,8 +16,11 @@
 //                                 scripts/3ds2pkx/make_models.py) the file carries the later generations' models and the
 //                                 Mega Evolutions' and other forms' (main.js modelLooks, formModelsFor), and mega-evolution.bin
 //                                 goes beside it (COLO_MEGA_EFFECT). Such a file is ~800 MB and all of them some 40 GB, so
-//                                 only one gets them, --only's (default rules7-pokemon4-pokemon6-pokemon7.bin); the others are
-//                                 made without, as always. Its -relearner copy is left out (the Switch plays the file without it).
+//                                 only one combination gets them, --only's (default rules7-pokemon4-pokemon6-pokemon7.bin),
+//                                 beside its file without them: <name>-3ds.bin with the models for every range of Pokémon it
+//                                 has, and -3ds4.bin (Generation 4's alone) and -3ds567.bin (Generations 5 to 7's alone), one
+//                                 for each choice of the Switch launcher's Pokémon models rows (launcher.c generations_file).
+//                                 The others are made without, as always. The models' files have no -relearner copy.
 //                                 --only without --models makes that one file alone.
 //   orre-launcher/<game>/story/data.txt  what the Switch's Story editor (launcher.c) reads: the disc's trainers, Shadow Pokémon,
 //                                 shops and names, and the later generations' (story-edits.js readStoryData, main.js storyLater).
@@ -126,31 +129,46 @@ function makeGenerations() {
         const name = fileName(chosen);
         if (name === '.bin' || made.has(name) || (args.only && !args.models && name !== args.only)) continue;   // the game as it is, or a choice made already (the rules' own types)
         made.add(name);
-        const models = args.models && name === args.only ? args.models : null;   // (the one file with the 3DS models)
-        // as the launcher makes it before a play (main.js readPokemonPacks, preparePokemonPacks), with no packs; the 3DS
-        // models for every later generation with --models (main.js modelLooks with each source '3ds'), else none
-        const built = generations.build(tables, chosen);
-        const looks = models ? { sources: { 4: '3ds', 5: '3ds', 6: '3ds', 7: '3ds' }, modelsDirectories: { 4: models, 5: models, 6: models, 7: models },
-          formsDirectory: models, ownSource: 'original' } : {};
-        const { pokemon, problems } = pokemonPacks.generationPokemon(tables, built, looks);
-        // (female models: the later generations' only, the game's own Pokémon keep the disc's as ownSource original does)
-        const forms = models ? pokemonPacks.formModels(tables, models, pokemon, { female3ds: national => national > 386 }) : [];
-        if (!formCries) for (const form of forms) form.cry = null;
-        for (const p of problems) console.log(`  ${name}: ${p.name || p.id || 'a Pokémon'}: ${p.message}`);
-        const own = pokemonPacks.ownRows(tables, built, pokemon, []);
-        // each with Colosseum's Move Relearner too (-relearner: the launcher has it on unless turned off); its file alone
-        // the Switch launcher writes itself
-        for (const relearner of models ? [false] : [false, true]) {
-          const { bytes } = pokemonPacks.compileWithin({ pokemon, moves: built.moves, rules: built.rules, ownRows: own.rows, relearner,
-            looks: [], types: built.types, speciesChanges: built.speciesChanges, forms }, limit);
-          if (bytes.length > limit) { console.log(`  ${name}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); break; }
-          const file = relearner ? name.replace(/\.bin$/, '-relearner.bin') : name;
-          // (a relearner copy without the models would be played in place of this one)
-          if (models) fs.rmSync(path.join(GENERATIONS, name.replace(/\.bin$/, '-relearner.bin')), { force: true });
-          fs.mkdirSync(GENERATIONS, { recursive: true });
-          fs.writeFileSync(path.join(GENERATIONS, file), bytes);
+        // the file as it is, and with --models, beside it one with the 3DS models for each choice of the Switch
+        // launcher's Pokémon models rows (launcher.c generations_file): -3ds for every range of Pokémon turned on, -3ds4
+        // for Generation 4's alone, -3ds567 for Generations 5 to 7's alone
+        const has4 = chosen.generationPokemon.includes(4), hasLater = chosen.generationPokemon.some(g => g > 4);
+        const variants = [{ suffix: '', with4: false, withLater: false }];
+        if (args.models && name === args.only) {
+          if (has4 && hasLater) variants.push({ suffix: '-3ds4', with4: true, withLater: false }, { suffix: '-3ds567', with4: false, withLater: true });
+          if (has4 || hasLater) variants.push({ suffix: '-3ds', with4: has4, withLater: hasLater });
         }
-        lines.push(`${name} (${pokemon.length} Pokémon, ${forms.length} forms, ${built.moves.length} moves${built.rules ? `, rules of generation ${built.rules.generation}` : ''}${built.types ? ', Fairy' : ''})`);
+        const built = generations.build(tables, chosen);
+        for (const variant of variants) {
+          const file = name.replace(/\.bin$/, `${variant.suffix}.bin`);
+          const models = variant.with4 || variant.withLater ? args.models : null;
+          // as the launcher makes it before a play (main.js readPokemonPacks, preparePokemonPacks, modelLooks), with no
+          // packs; each range's source '3ds' or 'substitute' as the variant has it, else no models at all
+          const source = generation => (generation === 4 ? variant.with4 : variant.withLater) ? '3ds' : 'substitute';
+          const looks = models ? { sources: Object.fromEntries([4, 5, 6, 7].map(g => [g, source(g)])),
+            modelsDirectories: Object.fromEntries([4, 5, 6, 7].map(g => [g, source(g) === '3ds' ? models : null])),
+            formsDirectory: models, ownSource: 'original' } : {};
+          const { pokemon, problems } = pokemonPacks.generationPokemon(tables, built, looks);
+          // (female models: the ranges with the 3DS models only, the game's own Pokémon keep the disc's as ownSource
+          // original does: main.js female3ds)
+          const female3ds = national => national > 493 ? variant.withLater : national > 386 ? variant.with4 : false;
+          const forms = models ? pokemonPacks.formModels(tables, models, pokemon, { female3ds }) : [];
+          if (!formCries) for (const form of forms) form.cry = null;
+          for (const p of problems) console.log(`  ${file}: ${p.name || p.id || 'a Pokémon'}: ${p.message}`);
+          const own = pokemonPacks.ownRows(tables, built, pokemon, []);
+          // each without the models with Colosseum's Move Relearner too (-relearner: the launcher has it on unless turned
+          // off); its file alone the Switch launcher writes itself
+          for (const relearner of models ? [false] : [false, true]) {
+            const { bytes } = pokemonPacks.compileWithin({ pokemon, moves: built.moves, rules: built.rules, ownRows: own.rows, relearner,
+              looks: [], types: built.types, speciesChanges: built.speciesChanges, forms }, limit);
+            const out = relearner ? file.replace(/\.bin$/, '-relearner.bin') : file;
+            if (bytes.length > limit) { console.log(`  ${out}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); break; }
+            fs.mkdirSync(GENERATIONS, { recursive: true });
+            fs.writeFileSync(path.join(GENERATIONS, out), bytes);
+            if (models) console.log(`  made ${out} (${Math.round(bytes.length / 1048576)} MB)`);
+          }
+          lines.push(`${file} (${pokemon.length} Pokémon, ${forms.length} forms${models ? `, the 3DS models for ${[variant.with4 && 'Generation 4', variant.withLater && 'Generations 5 to 7'].filter(Boolean).join(' and ')}` : ''}, ${built.moves.length} moves${built.rules ? `, rules of generation ${built.rules.generation}` : ''}${built.types ? ', Fairy' : ''})`);
+        }
       }
   // A room whose mechanics are changed from its rules' (the room's `mechanics`, formats.js) plays by what main.js prepareBattleRules makes
   // for it on a PC. Of the mechanics only these change what is in the file: the Gen 6 and Gen 7 base stats, hidden abilities and Gen 6

@@ -119,6 +119,21 @@
           { "value": "handheld", "label": "The controller (the console is player 1)", "env": "COLO_COOP_PADS=handheld" }
         ], "default": "controllers" }
     ],
+    "_generations": "The PC launcher's Pokémon models rows, as the Switch can have them: the 3DS games' models (made on a PC from the player's own 3DS ROM and put in the later generations' files by sd-extras.js --models) or the Substitute doll. launcher.c generations_file picks the file made for the choice, and passes mega-evolution.bin only with a file that has the models. Generation 5 to 7's row is greyed out unless Generation 5 and 6 or Generation 7 Pokémon is on (launcher.c dep_on). Battle Revolution's models, and other models for the game's own Pokémon, are the PC launcher's only.",
+    "generations": [
+      { "id": "switch.gen4Models", "group": "Pokémon models", "feature": "generations", "enabledWhen": { "generation4Pokemon": "true" }, "label": "Generation 4 Pokémon",
+        "help": "Turtwig to Arceus, wherever the game has them: the story, the randomizer, More Shadow Pokémon and a co-op host's game. 3DS: the 3DS games' models, icons and cries, made on a PC from your own 3DS ROM (switch-port/sd-extras.js with --models). Substitute doll: each is a Substitute doll, with no cry. Without the 3DS models on the SD card, they're dolls either way.",
+        "options": [
+          { "value": "3ds", "label": "3DS", "env": "" },
+          { "value": "substitute", "label": "Substitute doll", "env": "" }
+        ], "default": "3ds" },
+      { "id": "switch.laterModels", "group": "Pokémon models", "feature": "generations", "enabledWhen": { "generation6Pokemon": "true" }, "label": "Generation 5 to 7 Pokémon",
+        "help": "Victini to Zeraora, wherever the game has them: the story, the randomizer, More Shadow Pokémon and online battles. 3DS: the 3DS games' models, icons and cries, made on a PC from your own 3DS ROM (switch-port/sd-extras.js with --models). Substitute doll: each is a Substitute doll, with no cry. Without the 3DS models on the SD card, they're dolls either way.",
+        "options": [
+          { "value": "3ds", "label": "3DS", "env": "" },
+          { "value": "substitute", "label": "Substitute doll", "env": "" }
+        ], "default": "3ds" }
+    ],
     "gameplay": [
       { "id": "switch.storyHero", "group": "Story", "after": "chooseHero", "label": "Play the story as",
         "help": "Who you walk the story as, whatever hero your save was made with: an older save, or one made as another hero, plays as this one. The save's own hero stays in it for when you set this back. In a co-op story it is who the other player sees you as. On a PC this is the Customize page's Play the story as.",
