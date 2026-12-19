@@ -1,4 +1,4 @@
-# orre-launcher-nx: SD card extras from one command (v5)
+# orre-launcher-nx: SD card extras from one command (v6)
 
 Fork: redlambert/orre-launcher-nx, made against main 95c92c7 (Dec 19 2026: upstream f93d4da plus the Pokémon models setting, v3)
 
@@ -8,7 +8,7 @@ Make the Switch SD card's extras (later generations with the 3DS models from the
 ## What changed
 - `switch-port/make-sd-extras.ps1` (new): run as `irm https://raw.githubusercontent.com/redlambert/orre-launcher-nx/main/switch-port/make-sd-extras.ps1 | iex`
   1. installs Node.js LTS with winget if missing
-  2. finds his local copy (a folder with switch-port\sd-extras.js and src\main.js, newest if several; searched in his user folder, C:\ and other fixed drives; $env:ORRE_REPO overrides), downloads main as a zip and writes every file over the local copy with robocopy /E (files not in main, like switch-port\work, are kept), plus the pinned game's host/colo.h and host/packcries.c (the file size limit and Mega cries check that ./setup.sh fetch would give)
+  2. his local copy is D:\orre-launcher-nx-main ($env:ORRE_REPO overrides); downloads main as a zip and writes every file over the local copy with robocopy /E (files not in main, like switch-port\work, are kept), plus the pinned game's host/colo.h and host/packcries.c (the file size limit and Mega cries check that ./setup.sh fetch would give)
   3. finds the PC launcher's data folder: %APPDATA%\colosseum-launcher or \Colosseum Launcher, else a Colosseum-Launcher-Portable folder under D:\orre-launcher
   4. finds the discs from every .iso/.gcm path in its preferences.json, else switch\orre-launcher\colosseum and \pokemon-xd on the SD card, checked by disc ID (GC6E01 revision 0, GXXE01); $env:ORRE_COLOSSEUM_ISO / $env:ORRE_XD_ISO override
   5. passes --models, --walks, --story, --online from that data folder
@@ -17,9 +17,10 @@ Make the Switch SD card's extras (later generations with the 3DS models from the
 - `switch-port/README.md`: the command, in "Generation 7 with the 3DS models and Mega Evolution"
 
 ## User's setup (Dec 19 2026)
-- Has a local copy of orre-launcher-nx on his PC, not up to date (folder not known to Claude: the script finds it); PC Orre Launcher installed at D:\orre-launcher\Colosseum Launcher
+- Local copy of orre-launcher-nx: D:\orre-launcher-nx-main (Dec 19 2026: not up to date until this script runs); PC Orre Launcher installed at D:\orre-launcher\Colosseum Launcher
 - Wants commands that update the local repo, not a temporary download
 - Dec 10 2026 his Colosseum disc was on the SD card: D:\switch\orre-launcher\colosseum\Pokemon Colosseum (USA).iso
+- Made the 3DS models in the PC launcher with Claude's help in an earlier chat; the script reads them from the PC launcher's data folder (usum-models\models)
 - Wants the later-gen Pokémon and 3DS models from his PC launcher on the Switch
 
 ## Not verified

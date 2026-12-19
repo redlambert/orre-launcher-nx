@@ -2,9 +2,8 @@
 # with it (later generations with the 3DS models, story and team data, heroes' models, walks, language packs) and leaves
 # them as one zip in Downloads to copy onto the SD card. Run it straight from GitHub:
 #   irm https://raw.githubusercontent.com/redlambert/orre-launcher-nx/main/switch-port/make-sd-extras.ps1 | iex
-# It finds by itself: the local copy (a folder with switch-port\sd-extras.js and src\main.js; $env:ORRE_REPO to choose
-# it), the PC launcher's data folder (installed or portable), your Colosseum disc (and XD's) from the PC launcher's
-# settings or the SD card, and the 3DS models the PC launcher made. Set $env:ORRE_COLOSSEUM_ISO (and $env:ORRE_XD_ISO)
+# The local copy is D:\orre-launcher-nx-main ($env:ORRE_REPO to choose another). It finds by itself: the PC launcher's
+# data folder (installed or portable), your Colosseum disc (and XD's) from the PC launcher's settings or the SD card, and the 3DS models the PC launcher made. Set $env:ORRE_COLOSSEUM_ISO (and $env:ORRE_XD_ISO)
 # first to choose the discs yourself. The SD card files are made in a temporary folder that's removed after.
 
 $ErrorActionPreference = 'Stop'
@@ -32,19 +31,8 @@ Write-Host "  node $(node --version)"
 # aren't in main, like switch-port\work, are kept)
 Step 2 "your local copy, updated from github.com/$repo"
 function IsRepo($dir) { (Test-Path (Join-Path $dir 'switch-port\sd-extras.js')) -and (Test-Path (Join-Path $dir 'src\main.js')) }
-$src = $env:ORRE_REPO
-if (-not $src) {
-    $roots = @(@{ path = [Environment]::GetFolderPath('UserProfile'); depth = 5 }, @{ path = 'C:\'; depth = 3 })
-    $roots += Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -ne 'C:\' -and (Test-Path (Join-Path $_.Root '.')) -and -not (Test-Path (Join-Path $_.Root 'switch\orre-launcher')) } | ForEach-Object { @{ path = $_.Root; depth = 4 } }
-    $found = foreach ($r in $roots) {
-        Write-Host "  looking in $($r.path)"
-        Get-ChildItem $r.path -Recurse -Depth $r.depth -Filter 'sd-extras.js' -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Directory.Name -eq 'switch-port' -and $_.FullName -notlike "$env:TEMP*" -and (IsRepo $_.Directory.Parent.FullName) }
-    }
-    $src = $found | Sort-Object LastWriteTime -Descending | Select-Object -ExpandProperty Directory -First 1 | ForEach-Object { $_.Parent.FullName }
-    if (($found | Measure-Object).Count -gt 1) { Write-Host "  more than one copy found, using the newest: $(($found | ForEach-Object { $_.Directory.Parent.FullName }) -join ', ')" -ForegroundColor Yellow }
-}
-if (-not $src -or -not (IsRepo $src)) { Fail "no local copy found; set it with: `$env:ORRE_REPO = 'full path to the folder'  then run the same command again" }
+$src = if ($env:ORRE_REPO) { $env:ORRE_REPO } else { 'D:\orre-launcher-nx-main' }   # (his local copy)
+if (-not (Test-Path $src)) { Fail "no folder $src; set the folder with: `$env:ORRE_REPO = 'full path to the folder'  then run the same command again" }
 Write-Host "  $src"
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }
 New-Item -ItemType Directory -Path $work | Out-Null
@@ -58,6 +46,7 @@ if ($LASTEXITCODE -ge 8) { Fail "the local copy couldn't be updated (robocopy ex
 $LASTEXITCODE = 0
 Remove-Item $fresh -Recurse -Force
 Write-Host "  updated from main"
+if (-not (IsRepo $src)) { Fail "$src still has no switch-port\sd-extras.js and src\main.js after the update" }
 
 # the pinned game's limits (host/colo.h: the most a later generations file may hold; host/packcries.c: whether Mega
 # Evolutions keep their own cries), as ./setup.sh fetch would put them in work/
