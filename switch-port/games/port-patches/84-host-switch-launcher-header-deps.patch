@@ -5,7 +5,7 @@ diff --git a/tools/link.py b/tools/link.py
              'randomizer.c': [P + '/host/trainer_sets.h'],   # (Difficulty's Showdown sets: tools/sets/make_trainer_sets.js)
              # the custom soundtrack's decoder, whose struct both share
              'music.c': [P + '/host/musicdecode.h'], 'musicdecode.c': [P + '/host/musicdecode.h']}
-+if SWITCH: INCLUDES['launcher.c'] = glob.glob(P + '/host/*.h')   # its page and widget headers (storypage.h, ui.h, launcher_text.h, ...)
++if SWITCH: INCLUDES['launcher.c'] = glob.glob(P + '/host/**/*.h', recursive=True)   # its page and widget headers (storypage.h, ui.h, launcher_text.h, ...)
  def cc(src):
      o = B + '/host/' + ('xd_' if os.path.basename(os.path.dirname(src)) == 'xd' else '') + os.path.basename(src) + '.o'
      deps = HEADERS + INCLUDES.get(os.path.basename(src), [])

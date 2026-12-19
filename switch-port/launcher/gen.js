@@ -68,6 +68,17 @@ const byId = (id, tag = '[a-z0-9]+') => {
   return m ? clean(m[2]) : null;
 };
 
+// A switch row that is one of the PC's selects outside its settings panes (switch.json "pc": its id, e.g. pronouns):
+// label and options from index.html, help from the note renderer.js writes under <id>-note, then the row's helpAfter.
+function pcSelect(id, helpAfter) {
+  const gone = () => die(`switch.json: index.html or renderer.js has no select, label or note for ${id} any more`);
+  const label = (html.match(new RegExp(`<label[^>]*\\bfor="${id}"[^>]*>([\\s\\S]*?)</label>`)) || gone())[1];
+  const select = (html.match(new RegExp(`<select[^>]*\\bid="${id}"[^>]*>([\\s\\S]*?)</select>`)) || gone())[1];
+  const note = (rendererJs.match(new RegExp(`\\$\\('${id}-note'\\)\\.textContent = \\w+\\s*\\? '([^']*)'`)) || gone())[1];
+  const options = [...select.matchAll(/<option value="([^"]*)"[^>]*>([\s\S]*?)<\/option>/g)].map(m => ({ value: m[1], label: clean(m[2]), env: '' }));
+  return { label: clean(label), options, help: `${note} ${helpAfter}` };
+}
+
 // ---------------------------------------------------------------- texts by id
 // launcher.c writes T_<id> (its dashes as _) for a text index.html has under that id: launcher_text.h defines them, so
 // a text changed on the PC comes over with the next build, and one gone from index.html stops the build here.
@@ -80,19 +91,60 @@ function indexTexts() {
 }
 function textHeader() {
   const texts = indexTexts();
-  const src = fs.readFileSync(path.join(HERE, 'src', 'host', 'launcher.c'), 'utf8');
+  const hostDir = path.join(HERE, 'src', 'host');   // every file the launcher is made of: pages sit in headers
+  const sources = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? sources(path.join(dir, e.name)) : /\.(c|h|cpp)$/.test(e.name) ? [path.join(dir, e.name)] : []);   // (the folders under it too)
+  const src = sources(hostDir).map(f => fs.readFileSync(f, 'utf8')).join('\n');
   const used = [...new Set([...src.matchAll(/\bT_(\w+)/g)].map(m => m[1]))].sort();
   const out = ["/* made by switch-port/launcher/gen.js: the launcher's index.html texts launcher.c uses, by id (T_<id>) */", '#pragma once'];
   for (const u of used) {
-    if (!texts.get(u)) die(`launcher.c uses T_${u}, but index.html has no text under the id ${u.replace(/_/g, '-')}`);
+    if (!texts.get(u)) die(`the launcher uses T_${u}, but index.html has no text under the id ${u.replace(/_/g, '-')}`);
     out.push(`#define T_${u} ${JSON.stringify(texts.get(u))}`);
   }
   // the room server's protocol of this launcher (src/online.js PROTOCOL): swonline.c says it, so a room lets the Switch in
   const protocol = /^const PROTOCOL = (\d+);/m.exec(fs.readFileSync(path.join(SRC, 'online.js'), 'utf8'));
   if (!protocol) die('src/online.js has no `const PROTOCOL = <n>;` any more: swonline.c needs the room protocol');
   out.push(`#define LNC_ONLINE_PROTOCOL ${protocol[1]}`);
+  const defines = gameDefines();
+  for (const [name] of src.matchAll(/\bLNC_GAME_[A-Z0-9_]+/g))
+    if (!defines.some(d => d.startsWith(`#define ${name} `))) die(`the launcher uses ${name}, but gen.js makes no such define (gameDefines)`);
+  out.push(...defines);
   return out.join('\n') + '\n';
 }
+
+// ---------------------------------------------------------------- what the pinned game can do
+// The launcher's sources are newer than the pinned stable game. As the PC launcher does (src/main.js onlineFeatures), a
+// feature is there when the game has its marker string; the PC reads the built binary, here the game's sources are read.
+// LNC_GAME_<KEY> 0/1 for each of main.js's one-marker features, and what the game's own code limits (balls, battle version).
+function gameSource(dirs) {
+  const walk = d => fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name))
+    : /\.(c|cc|cpp|h|hpp|inc)$/.test(e.name) ? [fs.readFileSync(path.join(d, e.name), 'latin1')] : []) : [];
+  return dirs.flatMap(d => walk(path.join(GAME, d))).join('\n');
+}
+let battleVersion = 0;
+function gameDefines() {
+  const src = gameSource(['host', 'port_src', 'ext']);
+  const main = fs.readFileSync(path.join(SRC, 'main.js'), 'utf8');
+  const body = (main.match(/function onlineFeatures\([\s\S]*?\n\}\n/) || die('no onlineFeatures in src/main.js'))[0];
+  const flags = {};
+  for (const m of body.matchAll(/^\s*(\w+): bytes\.includes\('((?:\\.|[^'\\])*)'\)/gm))
+    flags[m[1]] = src.includes(m[2].replace(/\\(.)/g, '$1')) ? 1 : 0;
+  for (const k of ['pickTime', 'storyExtras']) if (!(k in flags)) die(`src/main.js onlineFeatures has no ${k} marker any more`);
+  const num = (re, what) => Number((src.match(re) || die(`the game has no ${what}`))[1]);
+  battleVersion = num(/#define COLO_BATTLE_VERSION (\d+)/, 'COLO_BATTLE_VERSION (host/battleversion.h)');
+  return [...Object.entries(flags).map(([k, v]) => `#define LNC_GAME_${k.toUpperCase()} ${v}`),
+    `#define LNC_GAME_BALLS ${num(/\bBALLS = (\d+),/, 'BALLS (host/crossplay.c)')}`,
+    `#define LNC_GAME_MOVECOMBOS ${stableHas('src/formats.js', 'moveSourceProblems')}`];
+}
+// whether the stable release's launcher has a rule of its own (not the game's): where the sources are ahead of it, the Switch
+// enforces a rule only once stable players have it too. 0 when its source can't be read.
+function stableHas(file, marker) {
+  try {
+    return require('node:child_process').execFileSync('git', ['-C', path.dirname(SP), 'show', `${pins.STABLE_COMMIT}:${file}`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).includes(marker) ? 1 : 0;
+  } catch { return 0; }
+}
+// the launcher's version as shown: with its commit when its sources are ahead of the stable release's
+const aheadOfStable = () => pins.LAUNCHER_COMMIT && pins.LAUNCHER_COMMIT !== pins.STABLE_COMMIT ? pins.LAUNCHER_COMMIT.slice(0, 7) : '';
 
 // Ids index.html has that launcher/pc-ids.txt doesn't: new on the PC since the Switch was last brought up to it, to
 // port or leave out. The list as it is now goes to OUT/pc-ids.txt: copied over launcher/pc-ids.txt, it's taken as seen.
@@ -169,6 +221,11 @@ function heroColorHeader() {
     const kind = found.stand ? 'stand' : 'battle';
     return found.drawn?.[kind] || (kind !== 'battle' && found[kind]) || found.battle || null;
   };
+  // the hero's own standing model in each game (Wes's field model, Michael's), where walking and running are its clips (hero-colors.js modelFor, MOTIONS' field)
+  const standModel = (hero, game) => {
+    const found = { ...hero, ...(hero[game] || {}) };
+    return found.drawn?.stand || found.stand || found.field || null;   // (a hero with no standing model walks and runs on its field model, at the same clips: hero-colors.js modelFor)
+  };
   const modelText = model => model ? `{"${model.file}",${model.entry === undefined ? 0 : `0x${model.entry.toString(16)}`},${model.entry === undefined ? 0 : 1}}` : '{"",0,0}';
   const lines = [
     '#ifndef COLO_HERO_COLORS_DATA_H',
@@ -179,7 +236,7 @@ function heroColorHeader() {
     'typedef struct { const char* id; const char* label; const char* part; const uint8_t (*seeds)[3]; size_t nseeds; const uint8_t (*keep)[3]; size_t nkeep; } ColoHeroColorRegion;',
     // (story[0] Colosseum's, story[1] XD's: hero-story.js STORY_MODELS, the models whose textures the game repaints)
     'typedef struct { const char* file; uint32_t entry; int has_entry; const uint8_t* indices; size_t nindices; } ColoHeroStoryModel;',
-    'typedef struct { const char* id; const char* label; unsigned games; const ColoHeroColorRegion* regions; size_t nregions; const uint8_t (*keep)[3]; size_t nkeep; ColoHeroColorModel preview_colosseum, preview_xd; const ColoHeroStoryModel* story[2]; size_t nstory[2]; } ColoHeroColorHero;',
+    'typedef struct { const char* id; const char* label; unsigned games; const ColoHeroColorRegion* regions; size_t nregions; const uint8_t (*keep)[3]; size_t nkeep; ColoHeroColorModel preview_colosseum, preview_xd, stand_colosseum, stand_xd; const ColoHeroStoryModel* story[2]; size_t nstory[2]; } ColoHeroColorHero;',
   ];
   const storyText = (h, game) => {
     const list = STORY_MODELS[game]?.[h.id] || [];
@@ -205,6 +262,8 @@ function heroColorHeader() {
     // choice was his field model in field_common.fsys, with no motions; every model XD's preview picks is on both discs)
     lines.push(`static const ColoHeroColorModel colo_hero_${h}_preview_colosseum = ${modelText(previewModel(hero, 'xd'))};`);
     lines.push(`static const ColoHeroColorModel colo_hero_${h}_preview_xd = ${modelText(previewModel(hero, 'xd'))};`);
+    lines.push(`static const ColoHeroColorModel colo_hero_${h}_stand_colosseum = ${modelText(standModel(hero, 'colosseum'))};`);
+    lines.push(`static const ColoHeroColorModel colo_hero_${h}_stand_xd = ${modelText(standModel(hero, 'xd'))};`);
     lines.push(`static const ColoHeroColorRegion colo_hero_${h}_regions[] = {`);
     for (const region of hero.regions) {
       const seeds = region.seeds || [];
@@ -218,9 +277,17 @@ function heroColorHeader() {
   for (const hero of heroes) {
     const [sc, sx] = story.get(hero.id);
     const games = !hero.games ? 3 : hero.games.reduce((mask, game) => mask | (game === 'xd' ? 2 : 1), 0);
-    lines.push(`  {"${hero.id}","${hero.label}",${games},colo_hero_${ident(hero.id)}_regions,${hero.regions.length},colo_hero_${ident(hero.id)}_keep,${(hero.keep || []).length},colo_hero_${ident(hero.id)}_preview_colosseum,colo_hero_${ident(hero.id)}_preview_xd,{${sc.name},${sx.name}},{${sc.n},${sx.n}}},`);
+    lines.push(`  {"${hero.id}","${hero.label}",${games},colo_hero_${ident(hero.id)}_regions,${hero.regions.length},colo_hero_${ident(hero.id)}_keep,${(hero.keep || []).length},colo_hero_${ident(hero.id)}_preview_colosseum,colo_hero_${ident(hero.id)}_preview_xd,colo_hero_${ident(hero.id)}_stand_colosseum,colo_hero_${ident(hero.id)}_stand_xd,{${sc.name},${sx.name}},{${sc.n},${sx.n}}},`);
   }
-  lines.push('};', `#define COLO_HERO_COLOR_HERO_COUNT ${heroes.length}`,
+  const walk = heroColors.MOTIONS.find(motion => motion.id === 'walk').field, run = heroColors.MOTIONS.find(motion => motion.id === 'run').field;
+  // (heroretarget.c: the models Wes's motions are moved from, raw as hero-look.js fromWes reads them (not the drawn ones), and each hero's battle model as drawn)
+  const rawModel = (id, game, kind) => { const found = heroColors.heroIn(id, game); return found ? found[kind] || null : null; };
+  const drawnBattle = (hero, game) => { const found = heroColors.heroIn(hero.id, game); return found ? found.drawn?.battle || found.battle || null : null; };
+  const sources = ['colosseum', 'xd'].map(game => modelText(rawModel(heroColors.fieldHero(game), game, 'stand')));
+  lines.push('};', `static const ColoHeroColorModel colo_hero_source_stand[2] = {${sources.join(',')}};   /* [game]: the field hero's standing model (Wes's, Michael's) walking and running are moved from */`,
+    `static const ColoHeroColorModel colo_hero_battle[][2] = {${heroes.map(hero => `{${['colosseum', 'xd'].map(game => modelText(drawnBattle(hero, game))).join(',')}}`).join(',')}};   /* [hero][game]: the battle model, as drawn */`,
+    `static const int colo_hero_field_clip[2][2] = {{${walk.colosseum},${run.colosseum}},{${walk.xd},${run.xd}}};   /* [game][walk, run]: the clips of a standing model (hero-colors.js MOTIONS) */`,
+    `#define COLO_HERO_COLOR_HERO_COUNT ${heroes.length}`,
     `#define COLO_HERO_COLOR_MAX_REGIONS ${Math.max(...heroes.map(hero => hero.regions.length))}`, '#endif', '');
   return lines.join('\n');
 }
@@ -396,7 +463,11 @@ function build() {
         const pv = p && (p.options || []).find(o => dep.on(String(o.value)));
         if (pv) rbase = normalize({ ...base, [dep.parent]: /^\d+$/.test(pv.value) && typeof base[dep.parent] === 'number' ? Number(pv.value) : pv.value });
       }
-      const envs = options.map(o => envOf(normalize({ ...rbase, [r.id]: o.value })));
+      let envs = options.map(o => envOf(normalize({ ...rbase, [r.id]: o.value })));
+      // (a variable the launcher sets elsewhere than in port.js buildEnvironment, switch.json rowEnv: the GBA's sound and
+      // power, which main.js takes from gba.js environment)
+      const rowEnv = (cfg.rowEnv || {})[r.id];
+      if (rowEnv) envs = options.map(o => ({ [rowEnv.key]: rowEnv.values ? rowEnv.values[String(o.value)] : String(o.value) }));
       const keys = [...new Set(envs.flatMap(e => Object.keys(e)))].filter(k => envs.some(e => e[k] !== envs[0][k]));
       const launcherOnly = cfg.launcherOnly.includes(r.id);
       if (!launcherOnly && !keys.length) { left.push(`${r.id} (sets nothing for the game)`); continue; }
@@ -413,13 +484,26 @@ function build() {
       tab.rows.push({ id: r.id, label: r.label, help: r.help, group: r.group, kind: r.kind, opts, def: d, launcherOnly, keys, depOn: dep });
     }
     for (const s of (cfg.switchRows[pane.id] || [])) {
-      // (an option only one game has: games; a row under the launcher's own heading, after one of its rows: group, after)
+      // (a row that picks a file from a folder on the SD card, as the PC launcher's Choose file: launcher.c lists the folder
+      // at start and when the tab opens, and sets the variable to the chosen file's path)
+      if (s.files) {
+        if (!read.has(s.files.need)) { left.push(`${s.id} (the pinned game does not read ${s.files.need})`); continue; }
+        s.options = [{ value: '', label: s.files.none, env: `@FILES:${s.files.dir}:${s.files.exts.join(',')}:${s.files.key}:${s.files.check}@` }];
+        s.default = '';
+      }
+      if (s.pc) Object.assign(s, pcSelect(s.pc, s.helpAfter));
+      // (an option only one game has: games; a row under the launcher's own heading, after or before one of its rows: group, after, before)
       const opts = s.options.filter(o => !o.games || o.games.includes(GAME_ID)).map(o => ({ value: o.value, label: o.label, env: o.env }));
       const row = { id: s.id, label: s.label, help: s.help, group: s.group || 'Nintendo Switch', kind: 'select', opts, def: opts.findIndex(o => o.value === (s.defaults && s.defaults[GAME_ID] != null ? s.defaults[GAME_ID] : s.default)), launcherOnly: false };   // (a game's own default: defaults.<game>)
       if (row.def < 0) die(`${s.id}: its default is not one of its options`);
       const at = s.after ? tab.rows.findIndex(r => r.id === s.after) : -1;
       if (s.after && at < 0) die(`${s.id}: no row ${s.after} on ${pane.id} to go after`);
-      if (at >= 0) tab.rows.splice(at + 1, 0, row); else tab.rows.push(row);
+      const bt = s.before ? tab.rows.findIndex(r => r.id === s.before) : -1;
+      if (s.before && bt < 0) die(`${s.id}: no row ${s.before} on ${pane.id} to go before`);
+      if (s.files) row.keys = [s.files.key];
+      // (greyed out unless another row has this value: enabledWhen { row: value }, as renderDependents does for the PC's)
+      for (const [parent, value] of Object.entries(s.enabledWhen || {})) Object.assign(row, { keys: [], depOn: { parent, on: v => v === value } });
+      if (at >= 0) tab.rows.splice(at + 1, 0, row); else if (bt >= 0) tab.rows.splice(bt, 0, row); else tab.rows.push(row);
     }
     // the tab tuned for the Switch: each setting held at its Switch value, until the override row (first) is on
     const L = cfg.locked;
@@ -571,6 +655,7 @@ function main() {
     `  { ${[k.code, k.name, k.url, k.sha256].map(x => JSON.stringify(x)).join(', ')}, ${k.size} },\n`).join('') + '  { 0, 0, 0, 0, 0 }\n};\n';
   fs.writeFileSync(path.join(OUT, 'launcher_langs.h'), '/* generated by switch-port/launcher/gen.js from the language pack catalogs: do not edit */\n' +
     'typedef struct { const char *code, *name, *url, *sha256; unsigned size; } LangPack;\n' + langTable('LANG_PACKS', 'colosseum') + langTable('LANG_PACKS_XD', 'xd'));
+  require('./shadow-story-gen.js')();   // (src/host/shadowtrade_story.h: it is part of the source, so it is made again in place)
   fs.writeFileSync(path.join(OUT, 'launcher_tables.h'), require('./tables.js')(SRC));   // (teambuild.c's lists from formats.js and crossplay.js)
   const hash = require('node:crypto').createHash('sha1').update(mark.px).digest('hex').slice(0, 12);
 
@@ -668,8 +753,10 @@ function main() {
   const ready = (rendererJs.match(/needsUpdate \? `[^`]*` : '([^']+)'/) || [])[1] || 'Ready when you are.';
   const play = (rendererJs.match(/: '▶ +(Play)'/) || [])[1] || 'Play';
   const eyebrow = require(path.join(SRC, 'games.js')).GAMES.colosseum.title;   /* (launcher.c shows the game's own) */
+  const header = textHeader();   // (first: it reads the game's battle version)
   const s = {
-    launcher_version: 'v' + pkg.version, game_pin: (pins.PORT_COMMIT || '').slice(0, 7), decomp_pin: (pins.DECOMP_COMMIT || '').slice(0, 7),
+    launcher_version: 'v' + pkg.version,   /* (sent to rooms: as the PC sends it) */
+    shown_version: 'v' + pkg.version + (aheadOfStable() && ` +git ${aheadOfStable()}`), game_pin: `${(pins.PORT_COMMIT || '').slice(0, 7)} (battle ${battleVersion})`, decomp_pin: (pins.DECOMP_COMMIT || '').slice(0, 7),
     // the games' commits as co-op matches them (src/together.js coopBuild: the game's id and 16 of its commit)
     colosseum_commit: (pins.PORT_COMMIT || '').slice(0, 16), xd_commit: (pins.XD_PORT_COMMIT || pins.PORT_COMMIT || '').slice(0, 16),
     eyebrow: clean(eyebrow), home_title: homeTitle, ready, play,
@@ -737,11 +824,11 @@ function main() {
   }
   c.push('#endif', '');
   // the NRO's version, as the launcher's (link_switch.py reads it)
-  fs.writeFileSync(path.join(OUT, 'version.txt'), pkg.version + '\n');
+  fs.writeFileSync(path.join(OUT, 'version.txt'), pkg.version + (aheadOfStable() && `+${aheadOfStable()}`) + '\n');   // (15 letters at most)
   const text = c.join('\n');
   const file = path.join(OUT, 'launcher_data.c');
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
-  for (const [name, body] of [['launcher_text.h', textHeader()]]) {
+  for (const [name, body] of [['launcher_text.h', header]]) {
     const f = path.join(OUT, name);
     if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== body) fs.writeFileSync(f, body);
   }
