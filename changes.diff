@@ -1,0 +1,265 @@
+diff --git a/switch-port/README.md b/switch-port/README.md
+index d25efa5..9c4fd2a 100644
+--- a/switch-port/README.md
++++ b/switch-port/README.md
+@@ -179,6 +179,7 @@ Without the 3DS models the later generations' Pokémon are Substitute dolls, and
+    It finds the models in the launcher's data folder by itself. With the portable build, or if they are somewhere else, give their folder after `--models`. It makes every generations file as above, and one of them, Generation 7 rules with the Generation 4, 6 and 7 Pokémon (`rules7-pokemon4-pokemon6-pokemon7.bin`), with the models in it, plus `mega-evolution.bin` beside it. Only one file gets the models because each is about 800 MB (all combinations would be some 40 GB). For another combination add `--only <name>`: `rules<4|6|7>` followed by the Pokémon generations you turn on (`-pokemon4`, `-pokemon6`, `-pokemon7`), as the launcher's rows choose it.
+ 3. **Copy** the `switch` folder onto the SD card's root as above. The big file takes a while: use a card reader or a fast FTP client.
+ 4. **On the Switch**: Settings → Later generations, choose exactly that combination (Battle rules Generation 7, and the Generation 4, 6 and 7 Pokémon rows on). The launcher finds `mega-evolution.bin` by itself, nothing has to be rebuilt.
++5. **Pokémon models**, under the same tab, are the PC launcher's rows as the Switch can have them: Generation 4 Pokémon and Generation 5 to 7 Pokémon, each 3DS or Substitute doll (greyed out unless their Pokémon are on). `--models` makes a file for each choice beside the one without the models (`-3ds`, `-3ds4`, `-3ds567`), and the launcher plays the one chosen, with `mega-evolution.bin` only when the file played has the models. A co-op guest started again with the host's Generation 4 follows the Generation 4 row where that file has a `-3ds` copy (`--only rules4-pokemon4.bin --models`).
+ 
+ The whole file is read into memory at each start, so the game must start in title mode (hold R), and the start takes about a minute longer: a loading screen shows what it does. Mega Stones are held items: give one to a Pokémon with the PC launcher's Edit Pokémon (on a copy of the Switch's save from `colosseum/data/colo-port/card-a/`), the team builder for online battles, or the Story editor for a trainer's Pokémon.
+ 
+diff --git a/switch-port/launcher/gen.js b/switch-port/launcher/gen.js
+index 501c21c..a93f592 100644
+--- a/switch-port/launcher/gen.js
++++ b/switch-port/launcher/gen.js
+@@ -492,6 +492,8 @@ function build() {
+         s.default = '';
+       }
+       if (s.pc) Object.assign(s, pcSelect(s.pc, s.helpAfter));
++      // (a row for a game with one of the launcher's features only: feature, as src/games.js names them)
++      if (s.feature && !GAMES.supports(GAME_ID, s.feature)) { left.push(`${s.id} (${GAME_ID} has no ${s.feature})`); continue; }
+       // (an option only one game has: games; a row under the launcher's own heading, after or before one of its rows: group, after, before)
+       const opts = s.options.filter(o => !o.games || o.games.includes(GAME_ID)).map(o => ({ value: o.value, label: o.label, env: o.env }));
+       const row = { id: s.id, label: s.label, help: s.help, group: s.group || 'Nintendo Switch', kind: 'select', opts, def: opts.findIndex(o => o.value === (s.defaults && s.defaults[GAME_ID] != null ? s.defaults[GAME_ID] : s.default)), launcherOnly: false };   // (a game's own default: defaults.<game>)
+diff --git a/switch-port/launcher/src/host/launcher.c b/switch-port/launcher/src/host/launcher.c
+index 0f461c5..11d49dc 100644
+--- a/switch-port/launcher/src/host/launcher.c
++++ b/switch-port/launcher/src/host/launcher.c
+@@ -542,6 +542,24 @@ static int generations_file(char* out, size_t n)
+     }
+     if (rules < 6 && row_on("fairyType")) snprintf(name + strlen(name), sizeof name - strlen(name), "%sfairy", name[0] ? "-" : "");
+     const size_t gens = strlen(name);
++    {   /* the Pokémon models rows (switch.json switch.gen4Models, switch.laterModels): the file sd-extras.js --models made
++         * with the 3DS models for the ranges chosen, beside the one without (its name): -3ds with them for every range of
++         * Pokémon turned on, -3ds4 for Generation 4's alone, -3ds567 for Generations 5 to 7's alone. It has no Move
++         * Relearner copy (each is hundreds of MB). An SD card from before these rows has the models in the file of the
++         * plain name: played as it is. */
++        const int on4 = row_on("generation4Pokemon"), onLater = row_on("generation6Pokemon") || row_on("generation7Pokemon");
++        const int want4 = on4 && strcmp(row_value("switch.gen4Models"), "substitute");
++        const int wantLater = onLater && strcmp(row_value("switch.laterModels"), "substitute");
++        if (gens && (want4 || wantLater)) {
++            const char* suffix = (want4 || !on4) && (wantLater || !onLater) ? "-3ds" : want4 ? "-3ds4" : "-3ds567";
++            snprintf(out, n, ORRE_DIR "/generations/%s%s.bin", name, suffix);
++            if (file_there(out)) {
++                if (relearner) colo_log("launcher: %s has no Move Relearner version (the 3DS models' files have none): played without it\n", out);
++                return 1;
++            }
++            colo_log("launcher: %s not on the SD card (switch-port/sd-extras.js --models makes it): the file without it is played\n", out);
++        }
++    }
+     if (relearner) snprintf(name + gens, sizeof name - gens, "%srelearner", gens ? "-" : "");
+     if (!name[0]) return 0;
+     snprintf(out, n, ORRE_DIR "/generations/%s.bin", name);
+@@ -688,11 +706,18 @@ static void env_save(void)
+     if (n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_GBA_BACKUPS=" ORRE_DIR "/gba/backups\n");
+     {   /* the later generations' file (the battle rules', later generations' Pokémon and Gen 6 types rows) */
+         char g[300];
+-        if (generations_file(g, sizeof g) == 1 && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_POKEMON_PACKS=%s\n", g);
+-        /* the 3DS games' Mega Evolution effect, put beside them with the 3DS models (sd-extras.js --models); main.js
+-         * passes it on every play */
++        const int packs = generations_file(g, sizeof g) == 1;
++        if (packs && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_POKEMON_PACKS=%s\n", g);
++        /* the 3DS games' Mega Evolution effect, put beside them with the 3DS models (sd-extras.js --models): only with a
++         * file that has the models (-3ds*, or the plain name of an SD card from before the Pokémon models rows: the
++         * combination sd-extras.js gave them, rules7-pokemon4-pokemon6-pokemon7.bin) */
++        const int with_models = packs && (strstr(g, "-3ds") || strstr(g, "/rules7-pokemon4-pokemon6-pokemon7.bin"));
+         snprintf(g, sizeof g, ORRE_DIR "/generations/mega-evolution.bin");
+-        if (file_there(g) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_MEGA_EFFECT=%s\n", g);
++        if (with_models && file_there(g) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_MEGA_EFFECT=%s\n", g);
++        /* the Pokémon models rows, for a file the game picks itself: a co-op guest's start again with the host's
++         * Generation 4 (net/swonline.c coop_models_file) */
++        if (n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_SWITCH_MODELS4=%d\nCOLO_SWITCH_MODELS_LATER=%d\n",
++                                        strcmp(row_value("switch.gen4Models"), "substitute") != 0, strcmp(row_value("switch.laterModels"), "substitute") != 0);
+     }
+     {   /* the Story editor's version played (the Story editor page), compiled for these settings as main.js
+          * prepareStoryEdits does. Not in online co-op (the other game can't be given the same trainers: host/netcoop.c) nor
+@@ -754,7 +779,14 @@ static int held(int i) { return ld->rows[i].lock >= 0 && !(*ld->override_id && r
+ static int effective(int i) { return held(i) ? ld->rows[i].lock : choice[i]; }
+ /* a row that only matters with another one on (Exp All's share, the difficulty's Higher than): on as the launcher has it
+  * enabled, greyed out and not written otherwise */
+-static int dep_on(int i) { const LRow* r = &ld->rows[i]; return r->dep < 0 || ((r->dep_mask >> effective(r->dep)) & 1); }
++static int dep_on(int i)
++{
++    const LRow* r = &ld->rows[i];
++    /* (Generation 5 to 7's Pokémon models row: its Pokémon are two rows', Generation 5 and 6's or Generation 7's; a row has
++     * one parent, Generation 5 and 6's, so Generation 7's is asked here) */
++    if (!strcmp(r->id, "switch.laterModels") && (row_on("generation6Pokemon") || row_on("generation7Pokemon"))) return 1;
++    return r->dep < 0 || ((r->dep_mask >> effective(r->dep)) & 1);
++}
+ 
+ /* ---------------------------------------------------------------- files */
+ /* copies through a static 64 KiB buffer (UI thread only); 0 on any short read or write */
+@@ -4935,6 +4967,7 @@ static void change_row(int i, int dir)
+ {
+     const LRow* r = &ld->rows[i];
+     if (held(i)) { say("%s", ld->locked_note); return; }
++    if (!dep_on(i) && !strcmp(r->id, "switch.laterModels")) { say("This only matters with Generation 5 and 6 Pokémon or Generation 7 Pokémon on."); return; }
+     if (!dep_on(i)) { say("This only matters with %s set.", ld->rows[r->dep].label); return; }
+     int c = choice[i] + dir;
+     if (r->kind == LK_RANGE) c = c < 0 ? 0 : c >= r->nopts ? r->nopts - 1 : c;
+diff --git a/switch-port/launcher/src/host/net/swonline.c b/switch-port/launcher/src/host/net/swonline.c
+index 13ccb8c..96ee887 100644
+--- a/switch-port/launcher/src/host/net/swonline.c
++++ b/switch-port/launcher/src/host/net/swonline.c
+@@ -2186,6 +2186,22 @@ static struct {
+     u64 batch_at, up, down;
+ } C = { .udp = -1, .listed_told = 1 };
+ 
++/* The later generations' file sd-extras.js --models made with the 3DS models beside `plain` (its -3ds: every range of
++ * Pokemon it has), when the player's Pokemon models rows want them for Generation 4 (launcher.c, COLO_SWITCH_MODELS4):
++ * 1 and that file in out, else 0 (then `plain` is played, its Generation 4 Pokemon as Substitute dolls). */
++static int coop_models_file(const char* plain, char* out, size_t n)
++{
++    const char* want = getenv("COLO_SWITCH_MODELS4");
++    if (!want || strcmp(want, "1") || !strstr(plain, "pokemon4")) return 0;
++    const char* dot = strrchr(plain, '.');
++    if (!dot) return 0;
++    snprintf(out, n, "%.*s-3ds%s", (int)(dot - plain), plain, dot);
++    struct stat st;
++    if (stat(out, &st) == 0) return 1;
++    colo_log("online co-op: %s not on the SD card (switch-port/sd-extras.js --models --only makes it): Generation 4 Pokemon are Substitute dolls\n", out);
++    return 0;
++}
++
+ /* host/netcoop.c take_rules (patch 81): the host's game has `theirs` Pokemon, this one `mine`. A guest plays by the
+  * host's rules: this game starts again with the host's later generations (Generation 4: their Pokemon and battle rules,
+  * rules4-pokemon4.bin as switch-port/sd-extras.js makes it) or none, and joins the story again. Once: a second start
+@@ -2201,7 +2217,7 @@ void colo_switch_coop_species(unsigned theirs, unsigned mine)
+         for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
+             char f[256]; struct stat st;
+             snprintf(f, sizeof f, ORRE_DIR "/generations/%s", files[i]);
+-            if (stat(f, &st) == 0) { snprintf(packs, sizeof packs, "%s", f); break; }
++            if (stat(f, &st) == 0) { if (!coop_models_file(f, packs, sizeof packs)) snprintf(packs, sizeof packs, "%s", f); break; }
+         }
+         if (!strcmp(packs, "none")) { colo_log("online co-op: the host plays with Generation 4, which isn't on the SD card (switch-port/sd-extras.js)\n"); return; }
+     }
+@@ -2549,7 +2565,12 @@ static int host_generations(const ColoCoopRoom* r, char* out, size_t n)
+     }
+     if (!name[0]) { snprintf(out, n, "none"); return 1; }
+     snprintf(out, n, ORRE_DIR "/generations/%s.bin", name);
+-    return stat(out, &st) == 0;
++    if (stat(out, &st) != 0) return 0;
++    {   /* (the player's Pokemon models rows: the host's Generation 4 with the 3DS models, where they're on the SD card) */
++        char models[300];
++        if (coop_models_file(out, models, sizeof models)) snprintf(out, n, "%s", models);
++    }
++    return 1;
+ }
+ 
+ /* COLO_COOP_JOIN=<code>: the friend's co-op room joined before the game boots, as src/coop-relay.js join does; the game
+diff --git a/switch-port/launcher/switch.json b/switch-port/launcher/switch.json
+index 34dbeff..461f2ea 100644
+--- a/switch-port/launcher/switch.json
++++ b/switch-port/launcher/switch.json
+@@ -119,6 +119,21 @@
+           { "value": "handheld", "label": "The controller (the console is player 1)", "env": "COLO_COOP_PADS=handheld" }
+         ], "default": "controllers" }
+     ],
++    "_generations": "The PC launcher's Pokémon models rows, as the Switch can have them: the 3DS games' models (made on a PC from the player's own 3DS ROM and put in the later generations' files by sd-extras.js --models) or the Substitute doll. launcher.c generations_file picks the file made for the choice, and passes mega-evolution.bin only with a file that has the models. Generation 5 to 7's row is greyed out unless Generation 5 and 6 or Generation 7 Pokémon is on (launcher.c dep_on). Battle Revolution's models, and other models for the game's own Pokémon, are the PC launcher's only.",
++    "generations": [
++      { "id": "switch.gen4Models", "group": "Pokémon models", "feature": "generations", "enabledWhen": { "generation4Pokemon": "true" }, "label": "Generation 4 Pokémon",
++        "help": "Turtwig to Arceus, wherever the game has them: the story, the randomizer, More Shadow Pokémon and a co-op host's game. 3DS: the 3DS games' models, icons and cries, made on a PC from your own 3DS ROM (switch-port/sd-extras.js with --models). Substitute doll: each is a Substitute doll, with no cry. Without the 3DS models on the SD card, they're dolls either way.",
++        "options": [
++          { "value": "3ds", "label": "3DS", "env": "" },
++          { "value": "substitute", "label": "Substitute doll", "env": "" }
++        ], "default": "3ds" },
++      { "id": "switch.laterModels", "group": "Pokémon models", "feature": "generations", "enabledWhen": { "generation6Pokemon": "true" }, "label": "Generation 5 to 7 Pokémon",
++        "help": "Victini to Zeraora, wherever the game has them: the story, the randomizer, More Shadow Pokémon and online battles. 3DS: the 3DS games' models, icons and cries, made on a PC from your own 3DS ROM (switch-port/sd-extras.js with --models). Substitute doll: each is a Substitute doll, with no cry. Without the 3DS models on the SD card, they're dolls either way.",
++        "options": [
++          { "value": "3ds", "label": "3DS", "env": "" },
++          { "value": "substitute", "label": "Substitute doll", "env": "" }
++        ], "default": "3ds" }
++    ],
+     "gameplay": [
+       { "id": "switch.storyHero", "group": "Story", "after": "chooseHero", "label": "Play the story as",
+         "help": "Who you walk the story as, whatever hero your save was made with: an older save, or one made as another hero, plays as this one. The save's own hero stays in it for when you set this back. In a co-op story it is who the other player sees you as. On a PC this is the Customize page's Play the story as.",
+diff --git a/switch-port/sd-extras.js b/switch-port/sd-extras.js
+index 2c8e9e3..84d2f5c 100644
+--- a/switch-port/sd-extras.js
++++ b/switch-port/sd-extras.js
+@@ -16,8 +16,11 @@
+ //                                 scripts/3ds2pkx/make_models.py) the file carries the later generations' models and the
+ //                                 Mega Evolutions' and other forms' (main.js modelLooks, formModelsFor), and mega-evolution.bin
+ //                                 goes beside it (COLO_MEGA_EFFECT). Such a file is ~800 MB and all of them some 40 GB, so
+-//                                 only one gets them, --only's (default rules7-pokemon4-pokemon6-pokemon7.bin); the others are
+-//                                 made without, as always. Its -relearner copy is left out (the Switch plays the file without it).
++//                                 only one combination gets them, --only's (default rules7-pokemon4-pokemon6-pokemon7.bin),
++//                                 beside its file without them: <name>-3ds.bin with the models for every range of Pokémon it
++//                                 has, and -3ds4.bin (Generation 4's alone) and -3ds567.bin (Generations 5 to 7's alone), one
++//                                 for each choice of the Switch launcher's Pokémon models rows (launcher.c generations_file).
++//                                 The others are made without, as always. The models' files have no -relearner copy.
+ //                                 --only without --models makes that one file alone.
+ //   orre-launcher/<game>/story/data.txt  what the Switch's Story editor (launcher.c) reads: the disc's trainers, Shadow Pokémon,
+ //                                 shops and names, and the later generations' (story-edits.js readStoryData, main.js storyLater).
+@@ -126,31 +129,46 @@ function makeGenerations() {
+         const name = fileName(chosen);
+         if (name === '.bin' || made.has(name) || (args.only && !args.models && name !== args.only)) continue;   // the game as it is, or a choice made already (the rules' own types)
+         made.add(name);
+-        const models = args.models && name === args.only ? args.models : null;   // (the one file with the 3DS models)
+-        // as the launcher makes it before a play (main.js readPokemonPacks, preparePokemonPacks), with no packs; the 3DS
+-        // models for every later generation with --models (main.js modelLooks with each source '3ds'), else none
++        // the file as it is, and with --models, beside it one with the 3DS models for each choice of the Switch
++        // launcher's Pokémon models rows (launcher.c generations_file): -3ds for every range of Pokémon turned on, -3ds4
++        // for Generation 4's alone, -3ds567 for Generations 5 to 7's alone
++        const has4 = chosen.generationPokemon.includes(4), hasLater = chosen.generationPokemon.some(g => g > 4);
++        const variants = [{ suffix: '', with4: false, withLater: false }];
++        if (args.models && name === args.only) {
++          if (has4 && hasLater) variants.push({ suffix: '-3ds4', with4: true, withLater: false }, { suffix: '-3ds567', with4: false, withLater: true });
++          if (has4 || hasLater) variants.push({ suffix: '-3ds', with4: has4, withLater: hasLater });
++        }
+         const built = generations.build(tables, chosen);
+-        const looks = models ? { sources: { 4: '3ds', 5: '3ds', 6: '3ds', 7: '3ds' }, modelsDirectories: { 4: models, 5: models, 6: models, 7: models },
+-          formsDirectory: models, ownSource: 'original' } : {};
+-        const { pokemon, problems } = pokemonPacks.generationPokemon(tables, built, looks);
+-        // (female models: the later generations' only, the game's own Pokémon keep the disc's as ownSource original does)
+-        const forms = models ? pokemonPacks.formModels(tables, models, pokemon, { female3ds: national => national > 386 }) : [];
+-        if (!formCries) for (const form of forms) form.cry = null;
+-        for (const p of problems) console.log(`  ${name}: ${p.name || p.id || 'a Pokémon'}: ${p.message}`);
+-        const own = pokemonPacks.ownRows(tables, built, pokemon, []);
+-        // each with Colosseum's Move Relearner too (-relearner: the launcher has it on unless turned off); its file alone
+-        // the Switch launcher writes itself
+-        for (const relearner of models ? [false] : [false, true]) {
+-          const { bytes } = pokemonPacks.compileWithin({ pokemon, moves: built.moves, rules: built.rules, ownRows: own.rows, relearner,
+-            looks: [], types: built.types, speciesChanges: built.speciesChanges, forms }, limit);
+-          if (bytes.length > limit) { console.log(`  ${name}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); break; }
+-          const file = relearner ? name.replace(/\.bin$/, '-relearner.bin') : name;
+-          // (a relearner copy without the models would be played in place of this one)
+-          if (models) fs.rmSync(path.join(GENERATIONS, name.replace(/\.bin$/, '-relearner.bin')), { force: true });
+-          fs.mkdirSync(GENERATIONS, { recursive: true });
+-          fs.writeFileSync(path.join(GENERATIONS, file), bytes);
++        for (const variant of variants) {
++          const file = name.replace(/\.bin$/, `${variant.suffix}.bin`);
++          const models = variant.with4 || variant.withLater ? args.models : null;
++          // as the launcher makes it before a play (main.js readPokemonPacks, preparePokemonPacks, modelLooks), with no
++          // packs; each range's source '3ds' or 'substitute' as the variant has it, else no models at all
++          const source = generation => (generation === 4 ? variant.with4 : variant.withLater) ? '3ds' : 'substitute';
++          const looks = models ? { sources: Object.fromEntries([4, 5, 6, 7].map(g => [g, source(g)])),
++            modelsDirectories: Object.fromEntries([4, 5, 6, 7].map(g => [g, source(g) === '3ds' ? models : null])),
++            formsDirectory: models, ownSource: 'original' } : {};
++          const { pokemon, problems } = pokemonPacks.generationPokemon(tables, built, looks);
++          // (female models: the ranges with the 3DS models only, the game's own Pokémon keep the disc's as ownSource
++          // original does: main.js female3ds)
++          const female3ds = national => national > 493 ? variant.withLater : national > 386 ? variant.with4 : false;
++          const forms = models ? pokemonPacks.formModels(tables, models, pokemon, { female3ds }) : [];
++          if (!formCries) for (const form of forms) form.cry = null;
++          for (const p of problems) console.log(`  ${file}: ${p.name || p.id || 'a Pokémon'}: ${p.message}`);
++          const own = pokemonPacks.ownRows(tables, built, pokemon, []);
++          // each without the models with Colosseum's Move Relearner too (-relearner: the launcher has it on unless turned
++          // off); its file alone the Switch launcher writes itself
++          for (const relearner of models ? [false] : [false, true]) {
++            const { bytes } = pokemonPacks.compileWithin({ pokemon, moves: built.moves, rules: built.rules, ownRows: own.rows, relearner,
++              looks: [], types: built.types, speciesChanges: built.speciesChanges, forms }, limit);
++            const out = relearner ? file.replace(/\.bin$/, '-relearner.bin') : file;
++            if (bytes.length > limit) { console.log(`  ${out}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); break; }
++            fs.mkdirSync(GENERATIONS, { recursive: true });
++            fs.writeFileSync(path.join(GENERATIONS, out), bytes);
++            if (models) console.log(`  made ${out} (${Math.round(bytes.length / 1048576)} MB)`);
++          }
++          lines.push(`${file} (${pokemon.length} Pokémon, ${forms.length} forms${models ? `, the 3DS models for ${[variant.with4 && 'Generation 4', variant.withLater && 'Generations 5 to 7'].filter(Boolean).join(' and ')}` : ''}, ${built.moves.length} moves${built.rules ? `, rules of generation ${built.rules.generation}` : ''}${built.types ? ', Fairy' : ''})`);
+         }
+-        lines.push(`${name} (${pokemon.length} Pokémon, ${forms.length} forms, ${built.moves.length} moves${built.rules ? `, rules of generation ${built.rules.generation}` : ''}${built.types ? ', Fairy' : ''})`);
+       }
+   // A room whose mechanics are changed from its rules' (the room's `mechanics`, formats.js) plays by what main.js prepareBattleRules makes
+   // for it on a PC. Of the mechanics only these change what is in the file: the Gen 6 and Gen 7 base stats, hidden abilities and Gen 6
