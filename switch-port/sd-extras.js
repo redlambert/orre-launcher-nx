@@ -105,6 +105,31 @@ function fileName(chosen) {
   return [chosen.battleRules > generations.COLOSSEUM_RULES ? `rules${chosen.battleRules}` : '', ...chosen.generationPokemon.map(g => `pokemon${g}`),
     fairy ? 'fairy' : ''].filter(Boolean).join('-') + '.bin';
 }
+// A progress bar with the time left, redrawn on one line (a plain line per update where the output isn't a terminal).
+// Units are weights: a file with the 3DS models in it takes far longer to make than one without (MODELS_WEIGHT, a guess
+// the time left corrects as it goes, since it's worked out from the time so far).
+const MODELS_WEIGHT = 25;
+function progressBar(label, total) {
+  const start = Date.now(), tty = process.stdout.isTTY;
+  let done = 0, lastPlain = -1;
+  const clock = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
+  const draw = () => {
+    const f = total ? Math.min(done / total, 1) : 1, width = 30, filled = Math.round(f * width);
+    const elapsed = (Date.now() - start) / 1000;
+    const left = done ? clock(elapsed * (total - done) / done) : 'working it out';
+    const text = `  ${label} [${'#'.repeat(filled)}${'-'.repeat(width - filled)}] ${Math.round(f * 100)}%, ${done ? `about ${left} left` : left}`;
+    if (tty) process.stdout.write(`\r\x1b[K${text}`);
+    else if (Math.floor(f * 10) !== lastPlain) { lastPlain = Math.floor(f * 10); console.log(text); }
+  };
+  const clear = () => { if (tty) process.stdout.write('\r\x1b[K'); };
+  draw();
+  return {
+    step(units = 1) { done += units; draw(); },
+    log(line) { clear(); console.log(line); draw(); },
+    end() { done = total; draw(); if (tty) process.stdout.write(`\n`); console.log(`  ${label}: took ${clock((Date.now() - start) / 1000)}`); },
+  };
+}
+
 function makeGenerations() {
   const later = generations.available().filter(each => each.generation > generations.COLOSSEUM_RULES);
   const rulesOf = later.map(each => each.generation), species = later.filter(each => each.hasSpecies).map(each => each.generation);
@@ -119,9 +144,20 @@ function makeGenerations() {
   const cries = path.join(__dirname, 'work', 'pokemon-colosseum', 'host', 'packcries.c');
   const formCries = fs.existsSync(cries) && fs.readFileSync(cries, 'utf8').includes('u16 species, u16 form');
   const made = new Set(), lines = [];
-  for (const dir of Object.values(dirs)) fs.rmSync(path.join(dir, 'generations'), { recursive: true, force: true });   // (each game's own before 2026-12-13)
-  if ((!args.only || args.models) && fs.existsSync(GENERATIONS))   // (none left from an earlier run's choices)
-    for (const f of fs.readdirSync(GENERATIONS)) if (/^(rules|pokemon)\d.*\.bin$|^room-.*\.bin$/.test(f)) fs.rmSync(path.join(GENERATIONS, f));
+  // the file as it is, and with --models, beside it one with the 3DS models for each choice of the Switch launcher's
+  // Pokémon models rows (launcher.c generations_file): -3ds for every range of Pokémon turned on, -3ds4 for Generation
+  // 4's alone, -3ds567 for Generations 5 to 7's alone
+  const variantsOf = (chosen, name) => {
+    const has4 = chosen.generationPokemon.includes(4), hasLater = chosen.generationPokemon.some(g => g > 4);
+    const variants = [{ suffix: '', with4: false, withLater: false }];
+    if (args.models && name === args.only) {
+      if (has4 && hasLater) variants.push({ suffix: '-3ds4', with4: true, withLater: false }, { suffix: '-3ds567', with4: false, withLater: true });
+      if (has4 || hasLater) variants.push({ suffix: '-3ds', with4: has4, withLater: hasLater });
+    }
+    return variants;
+  };
+  // every choice once, in the order they're made, so the progress bar knows the whole job before it starts
+  const jobs = [];
   for (const battleRules of [generations.COLOSSEUM_RULES, ...rulesOf])
     for (let mask = 0; mask < 1 << species.length; mask++)
       for (const fairyType of [false, true]) {
@@ -129,15 +165,20 @@ function makeGenerations() {
         const name = fileName(chosen);
         if (name === '.bin' || made.has(name) || (args.only && !args.models && name !== args.only)) continue;   // the game as it is, or a choice made already (the rules' own types)
         made.add(name);
-        // the file as it is, and with --models, beside it one with the 3DS models for each choice of the Switch
-        // launcher's Pokémon models rows (launcher.c generations_file): -3ds for every range of Pokémon turned on, -3ds4
-        // for Generation 4's alone, -3ds567 for Generations 5 to 7's alone
-        const has4 = chosen.generationPokemon.includes(4), hasLater = chosen.generationPokemon.some(g => g > 4);
-        const variants = [{ suffix: '', with4: false, withLater: false }];
-        if (args.models && name === args.only) {
-          if (has4 && hasLater) variants.push({ suffix: '-3ds4', with4: true, withLater: false }, { suffix: '-3ds567', with4: false, withLater: true });
-          if (has4 || hasLater) variants.push({ suffix: '-3ds', with4: has4, withLater: hasLater });
-        }
+        jobs.push({ chosen, name, variants: variantsOf(chosen, name) });
+      }
+  const statsOf = [0, ...[6, 7].filter(g => generations.available().some(each => each.generation === g))];
+  const roomJobs = [];
+  if (!args.only || args.models)
+    for (const battleRules of [generations.COLOSSEUM_RULES, ...rulesOf])
+      for (const stats of statsOf) for (const hidden of battleRules >= 4 ? [0, 1] : [0]) for (const fairy of [0, 1]) roomJobs.push({ battleRules, stats, hidden, fairy });
+  const weightOf = variant => variant.with4 || variant.withLater ? MODELS_WEIGHT : 2;   // (a file without the models is two: it and its -relearner copy)
+  const bar = progressBar('later generations', jobs.reduce((sum, job) => sum + job.variants.reduce((w, v) => w + weightOf(v), 0), 0) + roomJobs.length);
+  for (const dir of Object.values(dirs)) fs.rmSync(path.join(dir, 'generations'), { recursive: true, force: true });   // (each game's own before 2026-12-13)
+  if ((!args.only || args.models) && fs.existsSync(GENERATIONS))   // (none left from an earlier run's choices)
+    for (const f of fs.readdirSync(GENERATIONS)) if (/^(rules|pokemon)\d.*\.bin$|^room-.*\.bin$/.test(f)) fs.rmSync(path.join(GENERATIONS, f));
+  for (const { chosen, name, variants } of jobs) {
+      {
         const built = generations.build(tables, chosen);
         for (const variant of variants) {
           const file = name.replace(/\.bin$/, `${variant.suffix}.bin`);
@@ -154,7 +195,7 @@ function makeGenerations() {
           const female3ds = national => national > 493 ? variant.withLater : national > 386 ? variant.with4 : false;
           const forms = models ? pokemonPacks.formModels(tables, models, pokemon, { female3ds }) : [];
           if (!formCries) for (const form of forms) form.cry = null;
-          for (const p of problems) console.log(`  ${file}: ${p.name || p.id || 'a Pokémon'}: ${p.message}`);
+          for (const p of problems) bar.log(`  ${file}: ${p.name || p.id || 'a Pokémon'}: ${p.message}`);
           const own = pokemonPacks.ownRows(tables, built, pokemon, []);
           // each without the models with Colosseum's Move Relearner too (-relearner: the launcher has it on unless turned
           // off); its file alone the Switch launcher writes itself
@@ -162,24 +203,24 @@ function makeGenerations() {
             const { bytes } = pokemonPacks.compileWithin({ pokemon, moves: built.moves, rules: built.rules, ownRows: own.rows, relearner,
               looks: [], types: built.types, speciesChanges: built.speciesChanges, forms }, limit);
             const out = relearner ? file.replace(/\.bin$/, '-relearner.bin') : file;
-            if (bytes.length > limit) { console.log(`  ${out}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); break; }
+            if (bytes.length > limit) { bar.log(`  ${out}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); break; }
             fs.mkdirSync(GENERATIONS, { recursive: true });
             fs.writeFileSync(path.join(GENERATIONS, out), bytes);
-            if (models) console.log(`  made ${out} (${Math.round(bytes.length / 1048576)} MB)`);
+            if (models) bar.log(`  made ${out} (${Math.round(bytes.length / 1048576)} MB)`);
           }
+          bar.step(weightOf(variant));
           lines.push(`${file} (${pokemon.length} Pokémon, ${forms.length} forms${models ? `, the 3DS models for ${[variant.with4 && 'Generation 4', variant.withLater && 'Generations 5 to 7'].filter(Boolean).join(' and ')}` : ''}, ${built.moves.length} moves${built.rules ? `, rules of generation ${built.rules.generation}` : ''}${built.types ? ', Fairy' : ''})`);
         }
       }
+  }
   // A room whose mechanics are changed from its rules' (the room's `mechanics`, formats.js) plays by what main.js prepareBattleRules makes
   // for it on a PC. Of the mechanics only these change what is in the file: the Gen 6 and Gen 7 base stats, hidden abilities and Gen 6
   // types (the rest are bits of the game's features, which the Switch gives the game as COLO_MECHANICS_FEATURES: host/mechanics.c, patch
   // 99j), so a file for each of their choices is enough: room-r<rules>-s<stats 0|6|7>-h<hidden>-f<Gen 6 types>.bin
   // (teampage.h tp_packs_file). Colosseum's own rules (3) have the rules chunk with the moves' categories, as a room that turns on the split has it.
   if (!args.only || args.models) {
-    const statsOf = [0, ...[6, 7].filter(g => generations.available().some(each => each.generation === g))];
     let rooms = 0;
-    for (const battleRules of [generations.COLOSSEUM_RULES, ...rulesOf])
-      for (const stats of statsOf) for (const hidden of battleRules >= 4 ? [0, 1] : [0]) for (const fairy of [0, 1]) {
+    for (const { battleRules, stats, hidden, fairy } of roomJobs) {
         const mechanicChanges = { gen6Stats: stats >= 6, gen7Stats: stats === 7, hiddenAbilities: Boolean(hidden), gen6Types: Boolean(fairy),
           ...(battleRules === generations.COLOSSEUM_RULES ? { physicalSpecialSplit: true } : {}) };
         const chosen = generations.normalize({ battleRules, generationPokemon: battleRules > generations.COLOSSEUM_RULES ? generations.pokemonGenerations(battleRules).filter(g => species.includes(g)) : [], mechanicChanges });
@@ -189,13 +230,15 @@ function makeGenerations() {
         const { bytes } = pokemonPacks.compileWithin({ pokemon, moves: built.moves, rules: built.rules, ownRows: own.rows, relearner: false,
           looks: [], types: built.types, speciesChanges: built.speciesChanges, forms: [] }, limit);
         const file = `room-r${battleRules}-s${stats}-h${hidden}-f${fairy}.bin`;
-        if (bytes.length > limit) { console.log(`  ${file}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); continue; }
+        if (bytes.length > limit) { bar.log(`  ${file}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); bar.step(); continue; }
         fs.mkdirSync(GENERATIONS, { recursive: true });
         fs.writeFileSync(path.join(GENERATIONS, file), bytes);
         rooms++;
+        bar.step();
       }
-    console.log(`  ${rooms} files for rooms that change their rules' mechanics (room-r*.bin)`);
+    bar.log(`  ${rooms} files for rooms that change their rules' mechanics (room-r*.bin)`);
   }
+  bar.end();
   for (const l of lines) console.log(`  ${l}`);
   // (the effect the game plays as a Pokémon Mega Evolves: launcher.c COLO_MEGA_EFFECT)
   const to = path.join(GENERATIONS, 'mega-evolution.bin');

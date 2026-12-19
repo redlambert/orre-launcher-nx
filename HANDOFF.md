@@ -1,38 +1,29 @@
-# orre-launcher-nx: Pokémon models setting on the Switch (v3)
+# orre-launcher-nx: SD card extras from one command (v5)
 
-Fork: redlambert/orre-launcher-nx, made against upstream Gabantax/orre-launcher-nx f93d4da (Dec 18 2026, "hotfix multiplayer"). Upload only after the fork is synced with upstream. v1 was made against the old code and must not be uploaded
+Fork: redlambert/orre-launcher-nx, made against main 95c92c7 (Dec 19 2026: upstream f93d4da plus the Pokémon models setting, v3)
 
 ## Goal
-An on/off for the 3DS Pokémon models in the Switch launcher, like the PC launcher's Pokémon models rows, that also covers every setting that brings in Pokémon needing those models (randomizer, More Shadow Pokémon, online co-op and battles)
+Make the Switch SD card's extras (later generations with the 3DS models from the PC launcher, story and team data, heroes' models, walks, language packs) on his Windows PC with one command that updates his local copy of the repo from GitHub and runs from it, output as one zip in Downloads for the SD card
 
 ## What changed
-- `switch-port/launcher/switch.json`: two new rows on the Later generations tab, group "Pokémon models", each 3DS / Substitute doll
-  - Generation 4 Pokémon: greyed out unless Generation 4 Pokémon is on (enabledWhen)
-  - Generation 5 to 7 Pokémon: greyed out unless Generation 5 and 6 or Generation 7 Pokémon is on (enabledWhen on Generation 5 and 6, plus a special case in launcher.c dep_on for Generation 7)
-- `switch-port/launcher/gen.js`: Switch-only rows can have `feature` (left out for a game without that launcher feature)
-- `switch-port/launcher/src/host/launcher.c`
-  - `generations_file` picks `<name>-3ds.bin`, `-3ds4.bin` or `-3ds567.bin` from the rows, falls back to the plain file (logged) when that file isn't on the SD card
-  - `COLO_MEGA_EFFECT` (mega-evolution.bin) is passed only when the file played has the models (a -3ds file, or the old plain rules7-pokemon4-pokemon6-pokemon7.bin from before these rows)
-  - writes `COLO_SWITCH_MODELS4` and `COLO_SWITCH_MODELS_LATER` to launcher.env
-  - `dep_on` and `change_row`: the Generation 5 to 7 row's two-parent case and its message
-- `switch-port/launcher/src/host/net/swonline.c`: a co-op guest started again with the host's Generation 4 uses that file's `-3ds` copy when the player's Generation 4 row is 3DS (`coop_models_file`); only made with `--only rules4-pokemon4.bin --models`
-- `switch-port/sd-extras.js`: with `--models`, the `--only` combination is made without models (plus its -relearner copy) and with each models choice: `-3ds`, `-3ds4`, `-3ds567`
-- `switch-port/README.md`: step 5 under Generation 7 with the 3DS models
-
-## How the other settings are covered
-Every later-generation Pokémon the game has comes from the one generations file the launcher passes (COLO_POKEMON_PACKS): the randomizer's later generations and online battles read it, and More Shadow Pokémon turns trainers' existing team members into Shadow Pokémon (per the PC launcher's story-edits.js runTeams notes), so it follows whatever species that file gives. Co-op guests switch files in the game (swonline.c), handled separately above.
+- `switch-port/make-sd-extras.ps1` (new): run as `irm https://raw.githubusercontent.com/redlambert/orre-launcher-nx/main/switch-port/make-sd-extras.ps1 | iex`
+  1. installs Node.js LTS with winget if missing
+  2. finds his local copy (a folder with switch-port\sd-extras.js and src\main.js, newest if several; searched in his user folder, C:\ and other fixed drives; $env:ORRE_REPO overrides), downloads main as a zip and writes every file over the local copy with robocopy /E (files not in main, like switch-port\work, are kept), plus the pinned game's host/colo.h and host/packcries.c (the file size limit and Mega cries check that ./setup.sh fetch would give)
+  3. finds the PC launcher's data folder: %APPDATA%\colosseum-launcher or \Colosseum Launcher, else a Colosseum-Launcher-Portable folder under D:\orre-launcher
+  4. finds the discs from every .iso/.gcm path in its preferences.json, else switch\orre-launcher\colosseum and \pokemon-xd on the SD card, checked by disc ID (GC6E01 revision 0, GXXE01); $env:ORRE_COLOSSEUM_ISO / $env:ORRE_XD_ISO override
+  5. passes --models, --walks, --story, --online from that data folder
+  6. runs sd-extras.js into %TEMP%, then zips switch\... into Downloads\orre-sd-extras_<mmmdd_hhmm>.zip with a progress bar and time left, then removes the temporary folder
+- `switch-port/sd-extras.js`: progress bar with time left for the later generations (the long part); the whole job is listed first so the bar knows its total; model files weigh 25 of a plain file's 2 (a guess the time left corrects as it goes)
+- `switch-port/README.md`: the command, in "Generation 7 with the 3DS models and Mega Evolution"
 
 ## User's setup (Dec 19 2026)
-- Later generations: battle rules on; Generation 4, 5 and 6, 7 Pokémon rows off; randomizer off; More Shadow Pokémon on
-- With that, the game plays a rules-only file with no Pokémon models, and sd-extras.js doesn't need running again
+- Has a local copy of orre-launcher-nx on his PC, not up to date (folder not known to Claude: the script finds it); PC Orre Launcher installed at D:\orre-launcher\Colosseum Launcher
+- Wants commands that update the local repo, not a temporary download
+- Dec 10 2026 his Colosseum disc was on the SD card: D:\switch\orre-launcher\colosseum\Pokemon Colosseum (USA).iso
+- Wants the later-gen Pokémon and 3DS models from his PC launcher on the Switch
 
 ## Not verified
-- Not built: gen.js needs the pinned PC port (git.softwareauralabs.com, unreachable from Claude's workspace); only node --check on the JS
-- Not run on a console
-- The game code that picks More Shadow Pokémon's trainers and slots wasn't readable
-
-## Not done
-- The PC's "The game's own Pokémon" row and the Battle Revolution choices: sd-extras.js makes neither
-- No changelog.json line: upstream's Switch commits don't add one either
-
-v3 has the same code as v2, packed so the zip's contents upload straight to the repo root.
+- make-sd-extras.ps1 not run or parsed anywhere (no PowerShell in Claude's workspace; installing one there was blocked)
+- sd-extras.js generations loop and progress bar run in Claude's workspace with stubbed disc tables (no disc): files named and counted right, including the -3ds, -3ds4, -3ds567 files and mega-evolution.bin
+- Whether git.softwareauralabs.com serves /raw/commit/<sha>/host/colo.h (Gitea-style); if not, the script says so and sd-extras.js makes the files with no size limit, as it does without work/
+- Where the installed PC launcher at D:\orre-launcher keeps its data (installed: %APPDATA%; portable: next to the exe)

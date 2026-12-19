@@ -164,6 +164,12 @@ The Switch launcher offers those settings and finds the files at Play. The butto
 
 Without the 3DS models the later generations' Pokémon are Substitute dolls, and nothing Mega Evolves. The models come from your own decrypted 3DS ROM:
 
+On Windows, after step 1 below, one PowerShell command does steps 2 and 3: it finds your local copy of this repo and updates it from GitHub's main, finds the PC launcher's data folder, your discs (from the PC launcher's settings or the SD card) and the 3DS models, runs `sd-extras.js` with a progress bar and time left, and leaves everything as one zip in Downloads to copy onto the SD card (`make-sd-extras.ps1`):
+
+```powershell
+irm https://raw.githubusercontent.com/redlambert/orre-launcher-nx/main/switch-port/make-sd-extras.ps1 | iex
+```
+
 1. **Make the models in the PC launcher.** Settings → Later generations → Pokémon models → 3DS Pokémon ROM → Choose ROM, pick your decrypted Pokémon Ultra Sun or Ultra Moon `.3ds`, then Make now. This takes a while and needs about 800 MB. The launcher keeps them in its data folder:
 
    | System | Models folder |
